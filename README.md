@@ -1,4 +1,6 @@
-# WaterMusic
+<p align="center">
+  <img src="logo.svg" alt="WaterMusic" width="480">
+</p>
 
 > **Language:** [English](#english) · [ภาษาไทย](#ภาษาไทย)
 
