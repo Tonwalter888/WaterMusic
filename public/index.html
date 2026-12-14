@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#04122f">
+  <title>WaterMusic</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/></symbol>
+  <symbol id="i-enter" viewBox="0 0 24 24"><path d="M14 4h5v16h-5"/><path d="M4 12h10"/><path d="M10 8l4 4-4 4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
+</defs></svg>
+
+<section id="landing">
+  <div>
+    <h1 class="brand">Water<b>Music</b></h1>
+    <p class="muted">ใส่ชื่อห้องที่ขึ้นบนจอใหญ่ หรือสแกน QR บนจอ</p>
+    <form id="joinForm" autocomplete="off">
+      <div class="keyform">
+        <input id="joinKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off" enterkeyhint="go">
+        <button class="btn"><svg class="ic"><use href="#i-enter"></use></svg>เข้าห้อง</button>
+      </div>
+    </form>
+  </div>
+</section>
+
+<button class="corner right" id="hostBtn"><svg class="ic"><use href="#i-monitor"></use></svg> จอใหญ่</button>
+<form class="miniForm right hidden" id="hostForm" autocomplete="off">
+  <input id="hostKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off">
+  <button class="btn small" title="สร้างห้อง" aria-label="สร้างห้อง"><svg class="ic"><use href="#i-plus"></use></svg>สร้าง</button>
+</form>
+
+<script src="/i18n.js"></script>
+  <script src="/landing.js"></script>
+</body>
+</html>

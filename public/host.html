@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#04122f">
+  <title>WaterMusic</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
+  <symbol id="i-skip" viewBox="0 0 24 24"><path d="M6 5l9 7-9 7z"/><rect x="16" y="5" width="3" height="14" rx="1"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.9-6.4"/><path d="M3 4.5V10h5.5"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-vol-down" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 12h5"/></symbol>
+  <symbol id="i-vol-up" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 12h5"/><path d="M18 9.5v5"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9.5v-5h5"/><path d="M20 14.5v5h-5"/><path d="M20 9.5v-5h-5"/><path d="M4 14.5v5h5"/></symbol>
+  <symbol id="i-door" viewBox="0 0 24 24"><path d="M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17"/><path d="M4 21h16"/><circle cx="14.5" cy="12.5" r="1.1"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M6 13l6 6 6-6"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7"/><path d="M6.5 10v9h11v-9"/><path d="M10 19v-5h4v5"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9.5h8"/><path d="M8 14.5h8"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M7 7l1 12h8l1-12"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 4v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/></symbol>
+</defs></svg>
+
+<div id="startOv">
+  <form class="gate" id="gateForm" autocomplete="off">
+    <h1 class="brand">Water<b>Music</b></h1>
+    <p>อุปกรณ์นี้จะเป็น "จอใหญ่" ทุกคนจะเพิ่มเพลงมาขึ้นที่นี่</p>
+    <input id="pwKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off">
+    <input id="pw" type="password" placeholder="รหัสห้อง (ถ้าเป็นห้องใหม่ ตั้งเองได้เลย)">
+    <button class="btn" id="startBtn"><svg class="ic"><use href="#i-door"></use></svg><span id="startLabel">เปิดห้อง</span></button>
+    <button class="btn danger hidden" id="takeBtn">ยึดจอใหญ่ของห้องนี้แทน</button>
+    <div class="err" id="gateErr"></div>
+    <a class="btn small ghost ghostlink" href="/"><svg class="ic"><use href="#i-home"></use></svg>กลับหน้าแรก</a>
+    <div class="muted" style="font-size:12px;margin-top:12px">สามารถเพิ่มเพลงได้ที่ <span id="gateUrl">…</span> โดยไม่ต้องใช้รหัส</div>
+  </form>
+</div>
+
+<main class="stage-wrap" id="stageWrap">
+  <div class="stage-col">
+    <div class="stage" id="stage">
+      <div id="player"></div>
+      <div id="idle">
+        <div class="brand">Water<b>Music</b></div>
+        <img class="qr idleqr" id="qrBig" alt="QR สำหรับสแกนเพิ่มเพลง">
+        <div class="joinurl">ชื่อห้อง: <span id="keyBig"></span></div>
+      </div>
+      <div id="banner" class="hidden">
+        <div class="t" id="bT"></div>
+        <div class="b" id="bB"></div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="nowtitle" id="nowTitle">ยังไม่มีเพลง</div>
+      <button class="btn small ghost" id="cPlay"><svg class="ic solid"><use href="#i-pause"></use></svg><span id="cPlayLabel">หยุด</span></button>
+      <button class="btn small ghost" id="cSkip"><svg class="ic solid"><use href="#i-skip"></use></svg>ข้าม</button>
+      <button class="btn small ghost" id="cRestart"><svg class="ic"><use href="#i-restart"></use></svg>เริ่มใหม่</button>
+      <button class="btn small ghost" id="cVolDown"><svg class="ic"><use href="#i-vol-down"></use></svg>ลดเสียง</button>
+      <button class="btn small ghost" id="cVolUp"><svg class="ic"><use href="#i-vol-up"></use></svg>เพิ่มเสียง</button>
+      <button class="btn small ghost" id="cFull"><svg class="ic"><use href="#i-expand"></use></svg><span id="cFullLabel">เต็มจอ</span></button>
+      <button class="btn small ghost" id="cAccept"><svg class="ic"><use href="#i-lock"></use></svg><span id="cAcceptLabel">หยุดรับเพลง</span></button>
+      <button class="btn small danger" id="cClear"><svg class="ic"><use href="#i-trash"></use></svg>ล้างคิว</button>
+      <button class="btn small danger" id="cClose"><svg class="ic"><use href="#i-power"></use></svg>ปิดห้อง</button>
+      <div class="bar"><i id="prog"></i></div>
+      <div class="times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
+    </div>
+  </div>
+
+  <aside class="side-col" id="sideCol">
+    <div class="panel join-card">
+      <img class="qr joinqr" id="qrSmall" alt="QR สำหรับสแกนเพิ่มเพลง">
+      <div class="info">
+        <h3>สแกนเพื่อเพิ่มเพลง</h3>
+        <div class="key" id="keySmall"></div>
+        <div class="muted" id="urlSmall"></div>
+        <div class="muted" id="guestCount">0 ออนไลน์</div>
+      </div>
+    </div>
+
+    <div class="panel queue-panel">
+      <h2 class="sec"><span id="queueTitle">คิวถัดไป</span><span id="qcount"></span></h2>
+      <div id="queue" role="region" aria-labelledby="queueTitle" tabindex="0"></div>
+    </div>
+  </aside>
+</main>
+
+<div id="takeoverOv" class="takeover hidden" role="alertdialog" aria-modal="true" aria-labelledby="takeoverMsg">
+  <div class="takeover-card">
+    <div class="takeover-icon"><svg class="ic" viewBox="0 0 24 24"><use href="#i-monitor"></use></svg></div>
+    <div class="takeover-msg" id="takeoverMsg">มีคนแย่งจอไป</div>
+    <button class="btn" id="takeoverOk" type="button">ตกลง</button>
+  </div>
+</div>
+<script src="/i18n.js"></script>
+  <script src="/host.js"></script>
+</body>
+</html>

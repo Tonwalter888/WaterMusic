@@ -1,0 +1,1116 @@
+#!/usr/bin/env python3
+"""WaterMusic — "Music Shooter"-style party jukebox.
+
+Guests join with a room key (or QR) and shoot songs (link = instant queue,
+text = YouTube Music search). The big screen (host page) plays the previews
+(youtube preview player, left) with the queue always live on the right.
+An admin password gives remote control from any device.
+
+Pure Python stdlib + qrcode. Live updates over Server-Sent Events.
+"""
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import threading
+import time
+import traceback
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import qrcode
+import qrcode.image.svg
+
+BASE_DIR = Path(__file__).resolve().parent
+PUBLIC_DIR = BASE_DIR / "public"
+ROOMS_FILE = BASE_DIR / "rooms.json"
+
+HOST = os.environ.get("WATERWEB_HOST", "127.0.0.1")
+PORT = int(os.environ.get("WATERWEB_PORT", "8080"))
+PUBLIC_URL = os.environ.get(
+    "WATERWEB_PUBLIC_URL", "https://waterserver.freeddns.org"
+).rstrip("/")
+BASE_PATH = (os.environ.get("WATERWEB_BASE") or "").rstrip("/")   # โดเมนเพลงเปิดที่ root ไม่ต้องมี /music
+
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+)
+
+VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+# อักขระที่ทำให้ลิงก์/QR พัง เวลาใส่ใน URL
+NAME_BAD_RE = re.compile(r'[/\\?#%&=+:;@$^*"<>|{}\[\]`]')
+MAX_QUEUE = 300
+GUEST_STALE = 75          # seconds until a guest is no longer counted online
+
+# ---------------- ความปลอดภัย: hash + กันเดาสุ่ม ----------------
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(("wm.tok." + (token or "")).encode("utf-8")).hexdigest()
+
+
+def _hash_password(password: str, salt: bytes | None = None) -> dict:
+    salt = salt or secrets.token_bytes(16)
+    key = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2 ** 14, r=8, p=1, maxmem=2 ** 25)
+    return {"salt": salt.hex(), "hash": key.hex()}
+
+
+def _verify_password(password: str, saved) -> bool:
+    try:
+        if isinstance(saved, dict) and saved.get("salt") and saved.get("hash"):
+            salt = bytes.fromhex(saved["salt"])
+            key = hashlib.scrypt((password or "").encode("utf-8"), salt=salt, n=2 ** 14, r=8, p=1, maxmem=2 ** 25)
+            return secrets.compare_digest(key.hex(), saved["hash"])
+        if isinstance(saved, str) and saved:
+            # ห้องเก่าที่ยังเก็บรหัสแบบเดิม (เคลื่อนย้ายอัตโนมัติ)
+            return secrets.compare_digest(saved, password or "")
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+RATE_HITS: dict = {}
+RATE_LOCK = threading.Lock()
+
+
+def rate_limited(tag: str, limit: int = 5, window: float = 40.0) -> bool:
+    now = time.time()
+    with RATE_LOCK:
+        hits = [t for t in RATE_HITS.get(tag, []) if now - t < window]
+        RATE_HITS[tag] = hits
+        return len(hits) >= limit
+
+
+def rate_fail(tag: str) -> None:
+    with RATE_LOCK:
+        RATE_HITS.setdefault(tag, []).append(time.time())
+        if len(RATE_HITS) > 4096:
+            RATE_HITS.clear()
+HOST_TIMEOUT = 300        # close the room if the big screen is gone this long
+ROOM_TTL_AFTER_CLOSE = 300
+
+
+# --------------------------------------------------------------------------- #
+# Rooms
+# --------------------------------------------------------------------------- #
+
+ROOMS = {}
+LOCK = threading.Lock()
+
+
+def room_key(name: str) -> str:
+    # case-sensitive: เก็บชื่อตามที่พิมพ์ (ตัดเฉพาะช่องว่างหน้า-หลัง)
+    return (name or "").strip()[:40]
+
+
+def valid_name(name: str) -> bool:
+    n = (name or "").strip()
+    if not 1 <= len(n) <= 40:
+        return False
+    if NAME_BAD_RE.search(n):
+        return False
+    if any(ord(c) < 32 or ord(c) == 127 for c in n):
+        return False
+    if n.strip(".") == "":   # ".", ".." ฯลฯ
+        return False
+    return True
+
+
+def new_room(key: str, password: str) -> dict:
+    return {
+        "key": key,
+        "password": password,
+        "host_token_hash": "",   # เก็บเฉพาะค่า hash — ตัวจริงออกให้ตอน claim เท่านั้น
+        "host_seen": time.time(),
+        "queue": [],
+        "now": None,
+        "playing": False,
+        "pos": 0.0,
+        "at": time.time(),
+        "dur": 0.0,
+        "admins": {},
+        "seen": {},          # clientId -> last seen
+        "seq": 0,
+        "cmd_seq": 0,
+        "cmd": None,
+        "play_guard_until": 0.0,
+        "last_skip": None,
+        "accepting": True,
+        "fullscreen": False,
+        "cond": threading.Condition(),
+        "created_at": time.time(),
+        "closed": None,
+        "closed_at": None,
+    }
+
+
+def get_room(key: str):
+    with LOCK:
+        return ROOMS.get(room_key(key))
+
+
+def get_or_die(key: str):
+    room = get_room(key)
+    if not room:
+        raise LookupError("ไม่พบห้องชื่อนี้")
+    if room["closed"]:
+        raise RoomClosed(room["closed"])
+    return room
+
+
+class RoomClosed(Exception):
+    pass
+
+
+SAVE_TIMER = None
+SAVE_LK = threading.Lock()
+
+
+def schedule_save() -> None:
+    """หน่วงการเขียนไฟล์ (อย่างน้อย ~5 วิ/ครั้ง) — เร็วขึ้นทุกคำสั่ง ข้อมูลยังปลอดภัย"""
+    global SAVE_TIMER
+    with SAVE_LK:
+        if SAVE_TIMER is None:
+            SAVE_TIMER = threading.Timer(5.0, _flush_save)
+            SAVE_TIMER.daemon = True
+            SAVE_TIMER.start()
+
+
+def _flush_save() -> None:
+    global SAVE_TIMER
+    with SAVE_LK:
+        SAVE_TIMER = None
+    save_rooms()
+
+
+def bump(room: dict) -> None:
+    with room["cond"]:
+        room["seq"] += 1
+        room["cond"].notify_all()
+    schedule_save()
+
+
+def touch_guest(room: dict, client_id: str) -> None:
+    if client_id:
+        room["seen"][client_id] = time.time()
+
+
+def guests_online(room: dict) -> int:
+    now = time.time()
+    return sum(1 for ts in room["seen"].values() if now - ts < GUEST_STALE)
+
+
+def host_active(room: dict) -> bool:
+    return bool(room.get("host_token_hash")) and (time.time() - room["host_seen"]) < 45
+
+
+def effective_playing(room: dict) -> bool:
+    """The clock only runs while the big screen really is playing (and reporting)."""
+    if not room["playing"] or not room["now"]:
+        return False
+    if not host_active(room):
+        return False
+    # the big screen reports every few seconds — if reports stop, freeze the clock
+    return (time.time() - float(room.get("at") or 0)) < 14
+
+
+def decorated(item: dict, viewer: str) -> dict:
+    return {
+        "id": item["id"],
+        "videoId": item["videoId"],
+        "title": item["title"],
+        "author": item["author"],
+        "thumb": item["thumb"],
+        "art": item.get("art") or item["thumb"],
+        "duration": item["duration"],
+        "mine": bool(viewer) and item.get("by") == viewer,
+    }
+
+
+def public_state(room: dict, viewer: str = "") -> dict:
+    queue = [decorated(i, viewer) for i in room["queue"]]
+    return {
+        "room": room["key"],
+        "closed": room["closed"],
+        "guests": guests_online(room),
+        "hostActive": host_active(room),
+        "now": decorated(room["now"], viewer) if room["now"] else None,
+        "queue": queue,
+        "mine": sum(1 for i in room["queue"] if i.get("by") == viewer),
+        "playback": {
+            "playing": effective_playing(room),
+            "pos": room["pos"],
+            "at": room["at"],
+            "dur": room["dur"] or (room["now"] or {}).get("duration") or 0,
+        },
+        "cmd": {"action": room["cmd"], "seq": room["cmd_seq"]},
+        "lastSkip": room.get("last_skip"),
+        "accepting": room.get("accepting", True),
+        "fullscreen": bool(room.get("fullscreen", False)),
+        "seq": room["seq"],
+    }
+
+
+# ---- persistence (cheap: rooms survive a service restart) ------------------ #
+
+def _dumpable():
+    out = {}
+    for key, room in ROOMS.items():
+        snap = {k: v for k, v in room.items() if k != "cond"}
+        snap["seen"] = {}
+        out[key] = snap
+    return out
+
+
+def save_rooms():
+    try:
+        tmp = ROOMS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_dumpable()), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(ROOMS_FILE)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def load_rooms():
+    try:
+        data = json.loads(ROOMS_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return
+    for key, snap in data.items():
+        room = new_room(snap["key"], snap.get("password", ""))
+        room.update({k: v for k, v in snap.items() if k not in ("cond",)})
+        room["cond"] = threading.Condition()
+        room["seen"] = {}
+        # อัปเกรดข้อมูลเก่า: โทเคนดิบ -> hash
+        if snap.get("host_token") and not room.get("host_token_hash"):
+            room["host_token_hash"] = _hash_token(snap["host_token"])
+        room.pop("host_token", None)
+        # อัปเกรดรหัสผ่านห้องเก่า (plain) เป็น hash ทันทีที่โหลด
+        if isinstance(room.get("password"), str):
+            room["password"] = _hash_password(room["password"])
+        adm = room.get("admins") or {}
+        if adm and any(len(k) != 64 for k in adm):
+            room["admins"] = {_hash_token(k): v for k, v in adm.items()}
+        if room["closed"]:
+            room["closed_at"] = room.get("closed_at") or time.time()
+        ROOMS[key] = room
+
+
+# --------------------------------------------------------------------------- #
+# YouTube helpers
+# --------------------------------------------------------------------------- #
+
+
+def _text(node) -> str:
+    if not node:
+        return ""
+    if isinstance(node, str):
+        return node
+    if "simpleText" in node:
+        return node["simpleText"]
+    if "runs" in node:
+        return "".join(r.get("text", "") for r in node["runs"])
+    return ""
+
+
+def _dur_secs(text: str):
+    text = (text or "").strip()
+    if not text:
+        return None
+    parts = text.split(":")
+    try:
+        nums = [int(p) for p in parts]
+    except ValueError:
+        return None
+    secs = 0
+    for n in nums:
+        secs = secs * 60 + n
+    return secs or None
+
+
+def yt_search(query: str, limit: int = 12) -> list:
+    url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query)
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+1"},
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        html = resp.read().decode("utf-8", "replace")
+    m = re.search(r"var ytInitialData = (\{.*?\});</script>", html)
+    if not m:
+        raise RuntimeError("could not parse YouTube results")
+    data = json.loads(m.group(1))
+
+    found, seen = [], set()
+
+    def walk(node):
+        if len(found) >= limit:
+            return
+        if isinstance(node, dict):
+            vr = node.get("videoRenderer")
+            if isinstance(vr, dict):
+                vid = vr.get("videoId")
+                if vid and vid not in seen:
+                    seen.add(vid)
+                    thumbs = (vr.get("thumbnail") or {}).get("thumbnails") or []
+                    thumb = (
+                        thumbs[-1]["url"]
+                        if thumbs
+                        else f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+                    )
+                    if thumb.startswith("//"):
+                        thumb = "https:" + thumb
+                    art = re.sub(r"/[^/]+$", "/hqdefault.jpg", thumb)
+                    found.append(
+                        {
+                            "videoId": vid,
+                            "title": _text(vr.get("title")),
+                            "author": _text(vr.get("ownerText"))
+                            or _text(vr.get("longBylineText")),
+                            "album": "",
+                            "duration": _dur_secs(_text(vr.get("lengthText"))),
+                            "art": art,
+                            "thumb": thumb,
+                        }
+                    )
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(data)
+    return found
+
+
+def extract_video_id(url: str):
+    url = (url or "").strip()
+    if VIDEO_ID_RE.match(url):
+        return url
+    patterns = [
+        r"(?:youtube\.com/watch\?(?:[^&\s]*&)*v=)([A-Za-z0-9_-]{11})",
+        r"(?:youtu\.be/)([A-Za-z0-9_-]{11})",
+        r"(?:youtube\.com/shorts/)([A-Za-z0-9_-]{11})",
+        r"(?:youtube\.com/embed/)([A-Za-z0-9_-]{11})",
+        r"(?:youtube\.com/live/)([A-Za-z0-9_-]{11})",
+        r"(?:music\.youtube\.com/watch\?(?:[^&\s]*&)*v=)([A-Za-z0-9_-]{11})",
+    ]
+    for pat in patterns:
+        m = re.search(pat, url)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _watch_details(video_id: str) -> dict:
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    req = urllib.request.Request(
+        url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+1"}
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        html = resp.read().decode("utf-8", "replace")
+    marker = "var ytInitialPlayerResponse = "
+    idx = html.find(marker)
+    if idx < 0:
+        return {}
+    start = html.index("{", idx)
+    data, _ = json.JSONDecoder().raw_decode(html[start:])
+    details = data.get("videoDetails") or {}
+    thumbs = (details.get("thumbnail") or {}).get("thumbnails") or []
+    secs = int(details.get("lengthSeconds") or 0)
+    return {
+        "title": details.get("title", ""),
+        "author": details.get("author", ""),
+        "duration": None if secs == 0 or secs > 108000 else secs,
+        "thumb": thumbs[-1]["url"] if thumbs else "",
+    }
+
+
+def link_item(video_id: str) -> dict:
+    item = {
+        "videoId": video_id,
+        "title": "",
+        "author": "",
+        "duration": None,
+        "thumb": f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+    }
+    try:
+        url = (
+            "https://www.youtube.com/oembed?format=json&url="
+            + urllib.parse.quote(f"https://www.youtube.com/watch?v={video_id}", safe="")
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        item["title"] = data.get("title", "")
+        item["author"] = data.get("author_name", "")
+        if data.get("thumbnail_url"):
+            item["thumb"] = data["thumbnail_url"]
+    except Exception:  # noqa: BLE001
+        pass
+
+    if not item["title"] or not item["author"] or item["duration"] is None:
+        try:
+            for key, value in _watch_details(video_id).items():
+                if value and not item.get(key):
+                    item[key] = value
+        except Exception:  # noqa: BLE001
+            pass
+
+    if not item["title"]:
+        item["title"] = f"YouTube video {video_id}"
+    item["art"] = re.sub(
+        r"/[^/]+$", "/hqdefault.jpg", item["thumb"].split("?")[0]
+    )
+    return item
+
+
+# --------------------------------------------------------------------------- #
+# Queue operations
+# --------------------------------------------------------------------------- #
+
+
+META_CACHE: dict = {}
+META_LOCK = threading.Lock()
+
+
+def meta_cached(vid: str):
+    with META_LOCK:
+        return META_CACHE.get(vid)
+
+
+def meta_store(vid: str, info: dict) -> None:
+    with META_LOCK:
+        if len(META_CACHE) > 512:
+            META_CACHE.clear()
+        META_CACHE[vid] = info
+
+
+def _clean_str(value, limit: int) -> str:
+    s = "".join(ch for ch in str(value or "") if ch >= " " or ch == " ").strip()
+    return s[:limit]
+
+
+def _num_dur(value):
+    try:
+        n = int(float(value or 0))
+    except (TypeError, ValueError):
+        n = 0
+    return n if 0 < n <= 86400 else None
+
+
+def enrich_item(room: dict, item: dict) -> None:
+    """ดึงชื่อ/ปกจริงแบบเบื้องหลัง แล้วเด้งอัปเดตให้ทุกจอ (ไม่ขวางคิว)"""
+    def work():
+        try:
+            vid = item["videoId"]
+            info = meta_cached(vid) or link_item(vid)
+            meta_store(vid, info)
+            item["title"] = info.get("title") or item["title"]
+            item["author"] = info.get("author") or item["author"]
+            item["thumb"] = info.get("thumb") or item["thumb"]
+            item["art"] = info.get("art") or item.get("art") or item["thumb"]
+            if info.get("duration"):
+                item["duration"] = info["duration"]
+                if room.get("now") is item:
+                    room["dur"] = info["duration"]
+            bump(room)
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def make_item(info: dict, client_id: str) -> dict:
+    return {
+        "id": secrets.token_urlsafe(6),
+        "videoId": info["videoId"],
+        "title": info["title"],
+        "author": info.get("author", ""),
+        "thumb": info.get("thumb") or f"https://i.ytimg.com/vi/{info['videoId']}/hqdefault.jpg",
+        "art": info.get("art") or info.get("thumb"),
+        "duration": info.get("duration"),
+        "by": client_id,
+        "at": time.time(),
+    }
+
+
+def advance(room: dict) -> None:
+    room["play_guard_until"] = time.time() + 8
+    if room["queue"]:
+        room["now"] = room["queue"].pop(0)
+        room["playing"] = True
+        room["dur"] = room["now"].get("duration") or 0
+    else:
+        room["now"] = None
+        room["playing"] = False
+        room["dur"] = 0
+    room["pos"] = 0.0
+    room["at"] = time.time()
+
+
+def close_room(room: dict, reason: str) -> None:
+    room["closed"] = reason
+    room["closed_at"] = time.time()
+    room["playing"] = False
+    room["now"] = None
+    room["queue"] = []
+    bump(room)
+    save_rooms()
+
+
+def cleanup_worker():
+    while True:
+        time.sleep(20)
+        now = time.time()
+        with LOCK:
+            rooms = list(ROOMS.items())
+        for key, room in rooms:
+            try:
+                if room["closed"]:
+                    if room["closed_at"] and now - room["closed_at"] > ROOM_TTL_AFTER_CLOSE:
+                        with LOCK:
+                            ROOMS.pop(key, None)
+                        save_rooms()
+                elif room.get("host_token_hash") and room["host_seen"] and now - room["host_seen"] > HOST_TIMEOUT:
+                    close_room(room, "timeout")
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+
+
+# --------------------------------------------------------------------------- #
+# HTTP server
+# --------------------------------------------------------------------------- #
+
+STATIC = {
+    "/": "index.html",
+    "/index.html": "index.html",
+    "/style.css": "style.css",
+    "/landing.js": "landing.js",
+    "/i18n.js": "i18n.js",
+    "/guest.js": "guest.js",
+    "/host.js": "host.js",
+    "/favicon.svg": "favicon.svg",
+}
+
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "WaterMusic"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # ---- plumbing -------------------------------------------------------- #
+
+    def _send(self, status: int, body: bytes, ctype: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, obj, cookies=()) -> None:
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for c in cookies or ():
+            self.send_header("Set-Cookie", c)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return {}
+        return json.loads(self.rfile.read(length).decode("utf-8", "replace") or "{}")
+
+    def _cookie_token(self, room: dict) -> str:
+        name = "wmt_" + hashlib.sha256(room["key"].encode("utf-8")).hexdigest()[:12]
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == name and v:
+                return urllib.parse.unquote(v)
+        return ""
+
+    def _token(self, room: dict, explicit: str = "") -> str:
+        return explicit or self._cookie_token(room)
+
+    def _is_host(self, room: dict, token: str = "") -> bool:
+        token = self._token(room, token)
+        return bool(token) and secrets.compare_digest(
+            _hash_token(token), room.get("host_token_hash") or ""
+        )
+
+    def _is_admin(self, room: dict, token: str = "") -> bool:
+        token = self._token(room, token)
+        return bool(token) and _hash_token(token) in (room.get("admins") or {})
+
+    def _is_staff(self, room: dict, token: str = "") -> bool:
+        return self._is_host(room, token) or self._is_admin(room, token)
+
+    @staticmethod
+    def _set_auth_cookie(room_key_name: str, raw: str) -> str:
+        name = "wmt_" + hashlib.sha256(room_key_name.encode("utf-8")).hexdigest()[:12]
+        return (
+            f"{name}={urllib.parse.quote(raw)}; Path=/; Max-Age=1209600; "
+            "HttpOnly; Secure; SameSite=Lax"
+        )
+
+    # ---- GET ------------------------------------------------------------- #
+
+    def do_GET(self):
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            query = dict(urllib.parse.parse_qsl(parsed.query))
+
+            if path == "/wm/health":
+                return self._json(200, {"ok": True, "rooms": len(ROOMS)})
+            if path == "/wm/qr.svg":
+                return self._qr(query.get("data", ""))
+            if path == "/wm/search":
+                return self._json(200, {"results": yt_search(query.get("q", ""))})
+
+            if path == "/wm/room":
+                room = get_room(query.get("room", ""))
+                if not room:
+                    return self._json(404, {"error": "ไม่พบห้องชื่อนี้"})
+                if room["closed"]:
+                    return self._json(410, {"error": f"ห้องนี้ถูกปิดแล้ว ({room['closed']})"})
+                viewer = query.get("clientId", "")
+                touch_guest(room, viewer)
+                return self._json(200, public_state(room, viewer))
+
+            if path == "/wm/admin/check":
+                room = get_room(query.get("room", ""))
+                token = query.get("token", "")
+                if not room or room["closed"] or not self._is_admin(room, token):
+                    return self._json(401, {"error": "โทเคนผู้ดูแลไม่ถูกต้อง"})
+                return self._json(200, {"ok": True})
+
+            if path == "/wm/host/check":
+                room = get_room(query.get("room", ""))
+                if not room:
+                    return self._json(404, {"error": "ไม่พบห้องชื่อนี้"})
+                if room["closed"]:
+                    return self._json(410, {"error": "ห้องนี้ถูกปิดแล้ว"})
+                if not self._is_host(room, query.get("token", "")):
+                    return self._json(401, {"error": "ไม่ใช่จอใหญ่ของห้องนี้"})
+                room["host_seen"] = time.time()
+                return self._json(200, {"ok": True})
+
+            m = re.match(r"^/wm/events$", path)
+            if m:
+                room = get_room(query.get("room", ""))
+                if not room:
+                    return self._json(404, {"error": "ไม่พบห้องชื่อนี้"})
+                token = query.get("token", "")
+                role = query.get("role", "guest")
+                if role == "host" and not self._is_host(room, token):
+                    return self._json(401, {"error": "ไม่ใช่จอใหญ่ของห้องนี้"})
+                if role == "admin" and not self._is_admin(room, token):
+                    return self._json(401, {"error": "โทเคนผู้ดูแลไม่ถูกต้อง"})
+                viewer = query.get("clientId", "")
+                if role == "guest":
+                    touch_guest(room, viewer)
+                    bump(room)
+                else:
+                    room["host_seen"] = time.time()
+                return self._sse(room, viewer, role == "host")
+
+            if path.startswith("/r/"):
+                return self._static("guest.html")
+            if path.startswith("/host/"):
+                return self._static("host.html")
+            if path.startswith("/guide/"):
+                name = path[len("/guide/") :]
+                if re.fullmatch(r"[A-Za-z0-9._-]+", name or ""):
+                    return self._static("guide/" + name)
+                return self._send(404, b"not found", "text/plain")
+            if path in STATIC:
+                return self._static(STATIC[path])
+
+            return self._json(404, {"error": "not found"})
+        except RoomClosed as exc:
+            return self._json(410, {"error": f"ห้องนี้ถูกปิดแล้ว ({exc})"})
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return self._json(500, {"error": str(exc)})
+
+    def do_POST(self):
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            body = self._read_json()
+            room = None
+
+
+            if path == "/wm/add":
+                room = get_or_die(body.get("room", ""))
+                client_id = body.get("clientId", "")
+                touch_guest(room, client_id)
+                if not room.get("accepting", True) and not self._is_staff(room, body.get("token", "")):
+                    return self._json(403, {"error": "ห้องปิดรับเพลงชั่วคราว"})
+                info = None
+                vid = None
+                if body.get("url"):
+                    vid = extract_video_id(body["url"])
+                    if not vid:
+                        return self._json(400, {"error": "ไม่รู้จักลิงก์ YouTube นี้"})
+                elif body.get("videoId") and VIDEO_ID_RE.match(body["videoId"]):
+                    vid = body["videoId"]
+                else:
+                    return self._json(400, {"error": "ไม่มีเพลงให้เพิ่ม"})
+                # ข้อมูลที่หน้าเว็บส่งมา (ผลค้นหา) หรือคิวที่เคยเจอ = ใช้เลย ไม่ต้องรอเน็ต
+                cached = meta_cached(vid)
+                if not cached and body.get("title"):
+                    cached = {
+                        "videoId": vid,
+                        "title": _clean_str(body.get("title"), 200),
+                        "author": _clean_str(body.get("author"), 100),
+                        "duration": _num_dur(body.get("duration")),
+                        "thumb": _clean_str(body.get("thumb"), 300),
+                    }
+                if cached:
+                    info = dict(cached)
+                    if info.get("title"):
+                        meta_store(vid, info)
+                else:
+                    # ตอบทันทีด้วยข้อมูลพื้นฐาน แล้วค่อยเติมชื่อจริงเบื้องหลัง
+                    info = {
+                        "videoId": vid,
+                        "title": "YouTube video " + vid,
+                        "author": "",
+                        "duration": _num_dur(body.get("duration")),
+                        "thumb": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                    }
+                if len(room["queue"]) >= MAX_QUEUE:
+                    return self._json(413, {"error": "คิวเต็มแล้ว"})
+                item = make_item(info, client_id)
+                if not cached:
+                    enrich_item(room, item)   # เติมชื่อ/ปกจริงเบื้องหลัง ไม่ขวางการตอบ
+                pos = 0
+                if room["now"] is None and host_active(room) and not room["queue"]:
+                    room["now"] = item
+                    room["playing"] = True
+                    room["pos"] = 0.0
+                    room["at"] = time.time()
+                    room["dur"] = item.get("duration") or 0
+                else:
+                    room["queue"].append(item)
+                    pos = len(room["queue"])
+                bump(room)
+                return self._json(200, {"item": decorated(item, client_id), "pos": pos})
+
+            if path == "/wm/remove":
+                room = get_or_die(body.get("room", ""))
+                item_id = body.get("id", "")
+                idx = next((i for i, it in enumerate(room["queue"]) if it["id"] == item_id), None)
+                if idx is None:
+                    return self._json(404, {"error": "ไม่พบเพลงนี้ในคิว"})
+                item = room["queue"][idx]
+                allowed = bool(body.get("clientId")) and item.get("by") == body.get("clientId")
+                allowed = allowed or self._is_staff(room, body.get("token", ""))
+                if not allowed:
+                    return self._json(403, {"error": "ลบได้เฉพาะเพลงของตัวเองเท่านั้น"})
+                room["queue"].pop(idx)
+                bump(room)
+                return self._json(200, public_state(room, body.get("clientId", "")))
+
+            if path == "/wm/skip":
+                room = get_or_die(body.get("room", ""))
+                now = room["now"]
+                if not now:
+                    return self._json(400, {"error": "ยังไม่มีเพลงกำลังเล่นอยู่"})
+                if body.get("id") and body.get("id") != now["id"]:
+                    return self._json(409, {"error": "เพลงนั้นไม่ได้กำลังเล่น"})
+                allowed = bool(body.get("clientId")) and now.get("by") == body.get("clientId")
+                allowed = allowed or self._is_staff(room, body.get("token", ""))
+                if not allowed:
+                    return self._json(
+                        403, {"error": "ข้ามได้เฉพาะเจ้าของเพลง จอใหญ่ หรือผู้ดูแลเท่านั้น"}
+                    )
+                advance(room)
+                bump(room)
+                return self._json(200, public_state(room, body.get("clientId", "")))
+
+            if path == "/wm/host/claim":
+                key = room_key(body.get("room", ""))
+                password = body.get("password", "")
+                if not valid_name(key):
+                    return self._json(
+                        400,
+                        {
+                            "error": "ชื่อห้องใช้ได้ 1-40 ตัวอักษร ห้ามมีอักขระพัง URL เช่น / ? # % & = + : ; \" < > | และห้ามเป็นจุดล้วน"
+                        },
+                    )
+                if not password:
+                    return self._json(400, {"error": "ต้องตั้งรหัสผ่าน"})
+                rl_tag = f"pw|{key}"   # คิดรวมทั้งระบบ (ไม่แยกราย IP — เหมาะกับเน็ตที่ใช้ IP ร่วมกัน)
+                if rate_limited(rl_tag):
+                    return self._json(429, {"error": "ลองอีกครั้งในอีกสักครู่"})
+                room = get_room(key)
+                created = False
+                if room is not None and room["closed"]:
+                    # a closed (collapsed) room must never block its key —
+                    # drop it so a brand-new room can use the same name
+                    with LOCK:
+                        ROOMS.pop(key, None)
+                    save_rooms()
+                    room = None
+                if not room:
+                    room = new_room(key, _hash_password(password))
+                    with LOCK:
+                        ROOMS[key] = room
+                    created = True
+                elif not _verify_password(password, room["password"]):
+                    rate_fail(rl_tag)
+                    return self._json(403, {"error": "รหัสห้องไม่ถูกต้อง"})
+                elif host_active(room) and not body.get("force"):
+                    return self._json(409, {"error": "ห้องนี้มีจอใหญ่อยู่แล้ว"})
+                room["admins"] = {}   # โทเคนผู้ดูแลชุดเก่าหมดอายุแบบเงียบ ไม่ต้องแจ้งใคร
+                host_raw = secrets.token_urlsafe(16)
+                room["host_token_hash"] = _hash_token(host_raw)
+                room["host_seen"] = time.time()
+                bump(room)
+                return self._json(
+                    200,
+                    {
+                        "room": room["key"],
+                        "token": host_raw,
+                        "created": created,
+                        "joinUrl": f"{PUBLIC_URL}{BASE_PATH}/r/{urllib.parse.quote(room['key'], safe='')}",
+                    },
+                    cookies=[self._set_auth_cookie(room["key"], host_raw)],
+                )
+
+            if path == "/wm/host/move":
+                room = get_or_die(body.get("room", ""))
+                if not self._is_staff(room, body.get("token", "")):
+                    return self._json(403, {"error": "เฉพาะจอใหญ่หรือผู้ดูแลเท่านั้น"})
+                idx = next(
+                    (i for i, it in enumerate(room["queue"]) if it["id"] == body.get("id")), None
+                )
+                if idx is None:
+                    return self._json(404, {"error": "ไม่พบเพลงนี้ในคิว"})
+                to = idx - 1 if body.get("to") == "up" else idx + 1
+                to = max(0, min(len(room["queue"]) - 1, to))
+                item = room["queue"].pop(idx)
+                room["queue"].insert(to, item)
+                bump(room)
+                return self._json(200, "ok")
+
+            if path == "/wm/host/clear":
+                room = get_or_die(body.get("room", ""))
+                if not self._is_staff(room, body.get("token", "")):
+                    return self._json(403, {"error": "เฉพาะจอใหญ่หรือผู้ดูแลเท่านั้น"})
+                room["queue"].clear()
+                bump(room)
+                return self._json(200, "ok")
+
+            if path == "/wm/host/pos":
+                room = get_room(body.get("room", ""))
+                if not room or not self._is_host(room, body.get("token", "")):
+                    return self._json(401, {"error": "ไม่ใช่จอใหญ่ของห้องนี้"})
+                room["host_seen"] = time.time()
+                snapshot = (
+                    room["playing"],
+                    room["fullscreen"],
+                    room.get("dur"),
+                    room.get("last_skip"),
+                    (room["now"] or {}).get("id"),
+                )
+                seek_jump = False
+                if "pos" in body:
+                    incoming = max(0.0, float(body.get("pos") or 0))
+                    expected = float(room.get("pos") or 0) + (
+                        (time.time() - float(room.get("at") or 0)) if room.get("playing") else 0.0
+                    )
+                    # เวลากระโดดผิดปกติ = มีการลาก/seek วิดีโอ -> ต้องปล่อยให้ทุกจอรู้
+                    seek_jump = abs(incoming - expected) > 2.5
+                    room["pos"] = incoming
+                    room["at"] = time.time()
+                if "dur" in body and body.get("dur"):
+                    room["dur"] = float(body["dur"])
+                if "fullscreen" in body:
+                    room["fullscreen"] = bool(body.get("fullscreen"))
+                if "playing" in body:
+                    playing = bool(body["playing"])
+                    # ช่วง 8 วิแรกหลังเปลี่ยนเพลง อย่าเพิ่งฟันธงว่าหยุด
+                    # (pause ผีระหว่างโหลดเคยทำให้เพลงใหม่ไม่เล่นเอง)
+                    guard = (
+                        not playing
+                        and time.time() < float(room.get("play_guard_until") or 0)
+                        and float(body.get("pos") or 0) < 3
+                    )
+                    if not guard:
+                        room["playing"] = playing
+                if body.get("error") and room["now"]:
+                    # คลิปเล่นไม่ได้ (ติดจำกัดอายุ/สิทธิ์/ถูกลบ) — บอกทุกจอว่าถูกข้าม
+                    room["last_skip"] = {"at": time.time()}
+                if "ended" in body and body.get("ended") and room["now"]:
+                    advance(room)
+                changed = (
+                    snapshot
+                    != (
+                        room["playing"],
+                        room["fullscreen"],
+                        room.get("dur"),
+                        room.get("last_skip"),
+                        (room["now"] or {}).get("id"),
+                    )
+                )
+                if changed or seek_jump:
+                    # สิ่งเปลี่ยนจริง (เพลงใหม่/เล่น-หยุด/เต็มจอ/seek) = แจ้งทุกจอทันที
+                    bump(room)
+                else:
+                    schedule_save()
+                return self._json(200, "ok")
+
+            if path == "/wm/host/accepting":
+                room = get_or_die(body.get("room", ""))
+                if not self._is_staff(room, body.get("token", "")):
+                    return self._json(403, {"error": "เฉพาะจอใหญ่หรือผู้ดูแลเท่านั้น"})
+                room["accepting"] = bool(body.get("on", True))
+                bump(room)
+                return self._json(200, "ok")
+
+            if path == "/wm/host/cmd":
+                room = get_or_die(body.get("room", ""))
+                if not self._is_staff(room, body.get("token", "")):
+                    return self._json(403, {"error": "เฉพาะจอใหญ่หรือผู้ดูแลเท่านั้น"})
+                action = body.get("action", "")
+                if action not in ("toggle", "restart", "volup", "voldown", "fullscreen"):
+                    return self._json(400, {"error": "ไม่รู้จักคำสั่งนี้"})
+                room["cmd"] = action
+                room["cmd_seq"] += 1
+                bump(room)
+                return self._json(200, "ok")
+
+            if path == "/wm/admin/login":
+                room = get_or_die(body.get("room", ""))
+                rl_tag = f"pw|{room['key']}"   # ชุดเดียวกับการเปิดห้อง นับรวมกัน
+                if rate_limited(rl_tag):
+                    return self._json(429, {"error": "ลองอีกครั้งในอีกสักครู่"})
+                if not _verify_password(body.get("password", ""), room["password"]):
+                    rate_fail(rl_tag)
+                    return self._json(403, {"error": "รหัสห้องไม่ถูกต้อง"})
+                token = secrets.token_urlsafe(16)
+                room["admins"][_hash_token(token)] = time.time()
+                return self._json(
+                    200,
+                    {"token": token},
+                    cookies=[self._set_auth_cookie(room["key"], token)],
+                )
+
+            if path == "/wm/admin/close":
+                room = get_room(body.get("room", ""))
+                if not room:
+                    return self._json(404, {"error": "ไม่พบห้องชื่อนี้"})
+                if not self._is_staff(room, body.get("token", "")):
+                    return self._json(403, {"error": "เฉพาะจอใหญ่หรือผู้ดูแลเท่านั้น"})
+                close_room(room, "admin")
+                return self._json(200, "ok")
+
+            return self._json(404, {"error": "not found"})
+        except RoomClosed as exc:
+            return self._json(410, {"error": f"ห้องนี้ถูกปิดแล้ว ({exc})"})
+        except LookupError as exc:
+            return self._json(404, {"error": str(exc)})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return self._json(500, {"error": str(exc)})
+
+    # ---- helpers --------------------------------------------------------- #
+
+    def _static(self, filename: str):
+        file_path = PUBLIC_DIR / filename
+        if not file_path.is_file():
+            return self._send(404, b"not found", "text/plain")
+        return self._send(200, file_path.read_bytes(), CONTENT_TYPES.get(file_path.suffix, "application/octet-stream"))
+
+    def _qr(self, data: str):
+        data = (data or "").strip()[:600] or PUBLIC_URL
+        qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=10, border=1)
+        qr.add_data(data)
+        qr.make(fit=True)
+        img = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
+        return self._send(200, img.to_string(), "image/svg+xml")
+
+    def _sse(self, room: dict, viewer: str, is_host: bool = False):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.wfile.write(b"retry: 2000\n\n")
+        self.wfile.flush()
+
+        cond = room["cond"]
+        last_seq = -1
+        try:
+            while True:
+                if viewer:
+                    room["seen"][viewer] = time.time()
+                if is_host:
+                    room["host_seen"] = time.time()
+                closed = room["closed"]
+                if closed:
+                    self.wfile.write(
+                        b"event: closed\ndata: "
+                        + json.dumps({"reason": closed}).encode()
+                        + b"\n\n"
+                    )
+                    self.wfile.flush()
+                    return
+                payload = None
+                with cond:
+                    if room["seq"] == last_seq:
+                        cond.wait(timeout=15)
+                    if room["seq"] != last_seq:
+                        last_seq = room["seq"]
+                        payload = json.dumps(public_state(room, viewer))
+                if payload:
+                    self.wfile.write(b"event: state\ndata: " + payload.encode("utf-8") + b"\n\n")
+                else:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.close_connection = True
+
+
+def main():
+    load_rooms()
+    threading.Thread(target=cleanup_worker, daemon=True).start()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server.daemon_threads = True
+    print(f"[waterweb] listening on http://{HOST}:{PORT}  (public: {PUBLIC_URL})")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

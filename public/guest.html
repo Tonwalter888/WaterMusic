@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#04122f">
+  <title>WaterMusic</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M6 13l6 6 6-6"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.9 3.1-6.5 7-6.5s7 2.6 7 6.5"/></symbol>
+  <symbol id="i-vol-down" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 12h5"/></symbol>
+  <symbol id="i-vol-up" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 12h5"/><path d="M18 9.5v5"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9.5v-5h5"/><path d="M20 14.5v5h-5"/><path d="M20 9.5v-5h-5"/><path d="M4 14.5v5h5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-skip" viewBox="0 0 24 24"><path d="M6 5l9 7-9 7z"/><rect x="16" y="5" width="3" height="14" rx="1"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.9-6.4"/><path d="M3 4.5V10h5.5"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M7 7l1 12h8l1-12"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 4v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></symbol>
+  <symbol id="i-exit" viewBox="0 0 24 24"><path d="M14 4h-7v16h7"/><path d="M11 12h9"/><path d="M17 8l4 4-4 4"/></symbol>
+  <symbol id="i-enter" viewBox="0 0 24 24"><path d="M14 4h5v16h-5"/><path d="M4 12h10"/><path d="M10 8l4 4-4 4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
+</defs></svg>
+
+<section id="guest" class="hidden">
+  <div class="wrap">
+    <header class="top">
+      <div class="brand">Water<b>Music</b></div>
+      <div class="roomgroup">
+        <div class="langsw inline" id="roomSw">
+          <button class="langbtn" type="button" id="roomBtn"><span id="roomNameLbl"></span><svg class="ic chev" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></svg></button>
+          <div class="langmenu hidden" id="roomMenu"><div class="roomname" id="roomFullName"></div></div>
+        </div>
+        <span id="langSlot"></span>
+        <button class="leavebtn" id="btnLeaveRoom" title="ออกห้อง" aria-label="ออกห้อง"><svg class="ic"><use href="#i-exit"></use></svg></button>
+      </div>
+    </header>
+
+    <div class="shoot">
+      <form id="shootForm" autocomplete="off">
+        <input id="q" placeholder="วางลิงก์ YouTube หรือพิมพ์ชื่อเพลง" enterkeyhint="send">
+        <button class="btn" id="shootBtn"><svg class="ic"><use href="#i-plus"></use></svg>เพิ่ม</button>
+      </form>
+      <div class="hint muted" id="hint">ลิงก์จะเข้าคิวทันที<span class="sep"></span>ชื่อเพลงจะค้นจาก YouTube ให้เลือก<span class="sep"></span>เล่นตามลำดับที่เพิ่มเข้ามา</div>
+      <div class="age-note hidden" id="lockNote">ผู้ดูแลปิดรับเพลงชั่วคราว</div>
+      <div class="age-note">วิดีโอที่จำกัดอายุจะไม่สามารถเล่นได้</div>
+      <div id="results"></div>
+    </div>
+
+    <details class="guide" id="guide">
+      <summary>วิธีเพิ่มเพลง</summary>
+      <div class="steps">
+        <figure>
+          <img src="/guide/step-search.jpg" alt="ค้นหาเพลงในแอป YouTube" loading="lazy">
+          <figcaption><b>ค้นหาเพลง</b><br>เปิดแอป YouTube แล้วค้นหาเพลงที่ต้องการ</figcaption>
+        </figure>
+        <figure>
+          <img src="/guide/step-share.jpg" alt="แตะปุ่มแชร์ใต้วิดีโอ" loading="lazy">
+          <figcaption><b>แตะปุ่มแชร์</b><br>ที่หน้าวิดีโอ แตะปุ่มแชร์ (ลูกศร) ในแถวปุ่มใต้คลิป</figcaption>
+        </figure>
+        <figure>
+          <img src="/guide/step-copy.jpg" alt="เลือกคัดลอกลิงก์ในหน้าแชร์" loading="lazy">
+          <figcaption><b>คัดลอกลิงก์</b><br>กด "คัดลอกลิงก์" แล้วกลับมาวางในช่องด้านบน แล้วกดปุ่ม เพิ่ม</figcaption>
+        </figure>
+      </div>
+      <div class="muted gnote">หรือพิมพ์ชื่อเพลงในช่องด้านบน แล้วเลือกจากผลค้นหาก็ได้<span class="sep"></span>ไม่ต้องเปิดแอปอื่นเลย</div>
+    </details>
+
+    <div class="adminbar hidden" id="adminBar">
+      <div class="t"><span>ควบคุมจอใหญ่</span><button id="adminOut">ออกจากผู้ดูแล</button></div>
+      <div class="row">
+        <button class="btn small ghost" data-cmd="toggle" id="adminPlay"><svg class="ic solid"><use href="#i-pause"></use></svg><span id="adminPlayLabel">หยุด</span></button>
+        <button class="btn small ghost" data-admin="skip"><svg class="ic solid"><use href="#i-skip"></use></svg>ข้าม</button>
+        <button class="btn small ghost" data-cmd="restart"><svg class="ic"><use href="#i-restart"></use></svg>เริ่มใหม่</button>
+        <button class="btn small ghost" id="adminAccept"><svg class="ic"><use href="#i-lock"></use></svg><span id="adminAcceptLabel">หยุดรับเพลง</span></button>
+        <button class="btn small ghost" data-cmd="voldown"><svg class="ic"><use href="#i-vol-down"></use></svg>ลดเสียง</button>
+        <button class="btn small ghost" data-cmd="volup"><svg class="ic"><use href="#i-vol-up"></use></svg>เพิ่มเสียง</button>
+        <button class="btn small danger" data-admin="clear"><svg class="ic"><use href="#i-trash"></use></svg>ล้างคิว</button>
+        <button class="btn small danger" data-admin="close"><svg class="ic"><use href="#i-power"></use></svg>ปิดห้อง</button>
+      </div>
+    </div>
+
+    <h2 class="sec"><span>กำลังเล่นบนจอใหญ่</span><span id="guests"></span></h2>
+    <div id="now"></div>
+
+    <h2 class="sec"><span>คิวถัดไป</span><span class="headtools"><span id="qcount"></span></span></h2>
+    <div id="queue"></div>
+  </div>
+</section>
+
+<section id="landing" class="hidden">
+  <div>
+    <h1 class="brand">Water<b>Music</b></h1>
+    <p class="muted" id="landingMsg">ใส่ชื่อห้องที่ขึ้นบนจอใหญ่</p>
+    <form id="joinForm" autocomplete="off">
+      <div class="keyform">
+        <input id="joinKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off" enterkeyhint="go">
+        <button class="btn"><svg class="ic"><use href="#i-enter"></use></svg>เข้าห้อง</button>
+      </div>
+    </form>
+  </div>
+</section>
+
+<button class="corner left hidden" id="adminBtn"><svg class="ic"><use href="#i-user"></use></svg>ผู้ดูแล</button>
+<form class="miniForm left hidden" id="adminForm" autocomplete="off">
+  <input id="adminPw" type="password" placeholder="รหัสห้อง">
+  <button class="btn small"><svg class="ic"><use href="#i-enter"></use></svg>เข้า</button>
+</form>
+
+<button class="corner right hidden" id="hostBtn"><svg class="ic"><use href="#i-monitor"></use></svg> จอใหญ่</button>
+
+<script src="/i18n.js"></script>
+  <script src="/guest.js"></script>
+</body>
+</html>
