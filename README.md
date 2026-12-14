@@ -5,9 +5,7 @@
 > **หมายเหตุ:** โปรเจกต์นี้พัฒนาขึ้นโดยใช้ AI ทั้งหมด  
 > **Note:** This project was developed entirely using AI.
 
-A "Music Shooter"-style party jukebox: put a **big screen** on a TV/laptop, everyone in
-the room pulls out their phone, **scans the QR code** and shoots YouTube songs into a
-shared queue. No login, no accounts — just a room name and (optional) password.
+A Music Shooter-style collaborative music system: display the **main screen** on a TV or laptop, let everyone **scan the QR code** with their phones, and add YouTube songs to a shared queue in real time.
 
 ---
 
@@ -144,6 +142,8 @@ Released under the [GNU General Public License v3.0](./LICENSE) (SPDX: `GPL-3.0-
 
 <a name="ภาษาไทย"></a>
 ## ภาษาไทย (Thai)
+
+ระบบเปิดเพลงร่วมกันสไตล์ Music Shooter โดยเปิด **หน้าจอหลัก** บนทีวีหรือแล็ปท็อป ให้ทุกคนใช้มือถือ **สแกน QR Code** เพื่อเพิ่มเพลงจาก YouTube เข้าคิวเพลงร่วมกันแบบเรียลไทม์
 
 ### คุณสมบัติ
 
