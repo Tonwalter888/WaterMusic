@@ -14,16 +14,8 @@
   let token = store.get("wm.hostToken." + ROOM) || "";
   let S = null, es = null, closed = false, started = false;
   let hostSessionEstablished = false; // เคยยืนยันตัวเป็น host สำเร็จในรอบนี้ — ใช้จำแนก "โดนแย่ง" จาก "token โทรม"
-  let selfClosing = false; // สั่งปิดห้องเอง — ใช้แยก "ห้องหมดอายุเอง" จาก "ผู้ใช้ปิดเอง"
-  const selfClosedKey = () => "wm.selfClosed." + ROOM;
-  function closedMsg() {
-    // ใช้ตัวแปร selfClosing โดยตรง (กัน localStorage ถูกบล็อก/เขียนไม่สำเร็จแบบเงียบ ๆ)
-    return selfClosing || store.get(selfClosedKey())
-      ? "ห้องนี้ถูกปิดแล้ว"
-      : "ห้องนี้หมดอายุแล้ว เปิดห้องใหม่ด้วยชื่อเดิมได้เลย";
-  }
   let volume = parseInt(store.get("wm.vol") || "100", 10) || 100;
-  let lastNowId = null, lastCmdSeq = 0;
+  let lastNowId = null, lastCmdSeq = null;
 
   const joinUrl = () => location.origin + "/r/" + encodeURIComponent(ROOM);
   // ชื่อห้อง case-sensitive: เก็บตามที่พิมพ์ (ตัดเฉพาะยาวเกิน 40)
@@ -74,15 +66,16 @@
   function gateError(msg) { $("#gateErr").textContent = window.t(msg || ""); }
 
   async function post(path, body, quiet) {
+    const sessionToken = token;
     const r = await fetch(path, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(Object.assign({ room: ROOM, token }, body || {})),
+      body: JSON.stringify(Object.assign({ room: ROOM, token: sessionToken }, body || {})),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const sessionGone = started && !selfClosing && [401, 404, 410].includes(r.status);
-      if (sessionGone) handleHostSessionStatus(r.status).catch(() => {});
-      if (!quiet && !sessionGone) toast(j.error || "เกิดข้อผิดพลาด", "err");
+      const sessionGone = started && [401, 404, 410].includes(r.status);
+      if (sessionGone) handleHostSessionStatus(r.status, j.reason, sessionToken).catch(() => {});
+      if (!quiet && !sessionGone && sessionToken === token) toast(j.error || "เกิดข้อผิดพลาด", "err");
       throw new Error(j.error || "เกิดข้อผิดพลาด");
     }
     return j;
@@ -122,10 +115,9 @@
       token = j.token;
       store.set("wm.hostToken." + j.room, token);
       if (j.room !== ROOM) return (location.href = "/host/" + encodeURIComponent(j.room));
+      lastCmdSeq = j.cmdSeq ?? null;
       closed = false;
       hostSessionEstablished = true;
-      selfClosing = false;
-      store.del(selfClosedKey());
       $("#startLabel").textContent = window.t("เปิดห้อง");
       $("#gateErr").textContent = "";
       if (j.created) toast("เปิดห้องแล้ว อย่าลืมรหัสห้องที่ตั้งไว้นะ", "ok");
@@ -140,18 +132,22 @@
   $("#takeBtn").onclick = (e) => { e.preventDefault(); claim(true); };
 
   async function verifySession() {
+    const sessionToken = token;
     try {
-      const r = await fetch("/wm/host/check?room=" + encodeURIComponent(ROOM) + "&token=" + encodeURIComponent(token));
+      const r = await fetch("/wm/host/check?room=" + encodeURIComponent(ROOM) + "&token=" + encodeURIComponent(sessionToken));
+      const j = await r.json().catch(() => ({}));
+      if (token !== sessionToken) return;
       if (r.ok) {
+        lastCmdSeq = j.cmdSeq ?? null;
         hostSessionEstablished = true;
         $("#startOv").classList.add("hidden");
         return start();
       }
-      if (r.status === 404 || r.status === 410) {
-        return showClosed(closedMsg());
+      if ([401, 404, 410].includes(r.status)) {
+        return handleHostSessionStatus(r.status, j.reason, sessionToken);
       }
-      if (r.status === 401) return showSessionExpired();
     } catch (_) {}
+    if (token !== sessionToken) return;
     token = "";
     store.del("wm.hostToken." + ROOM);
     openGate("เซสชันหมดอายุ  ใส่รหัสห้องอีกครั้ง");
@@ -169,26 +165,17 @@
     reconnectTimer = setTimeout(connect, delay);
   }
 
-  async function roomStillExists() {
-    try {
-      const r = await fetch("/wm/room?room=" + encodeURIComponent(ROOM));
-      return r.status !== 404 && r.status !== 410;
-    } catch (_) {
-      return true;
-    }
-  }
-
   async function checkHostSession() {
     if (sessionCheckRunning || closed || !started) return;
     sessionCheckRunning = true;
+    const sessionToken = token;
     try {
       const r = await fetch(
-        "/wm/host/check?room=" + encodeURIComponent(ROOM) + "&token=" + encodeURIComponent(token)
+        "/wm/host/check?room=" + encodeURIComponent(ROOM) + "&token=" + encodeURIComponent(sessionToken)
       );
-      if (r.status === 404 || r.status === 410) {
-        if (!closed) showClosed(closedMsg());
-      } else if (r.status === 401) {
-        await handle401();
+      if ([401, 404, 410].includes(r.status)) {
+        const j = await r.json().catch(() => ({}));
+        await handleHostSessionStatus(r.status, j.reason, sessionToken);
       }
     } catch (_) {
       // เครือข่ายขัดข้องชั่วคราว: คงหน้าไว้และลอง SSE ใหม่
@@ -197,18 +184,24 @@
     }
   }
 
-  async function handle401() {
-    if (hostSessionEstablished && await roomStillExists()) {
-      showTakeover();
-    } else {
-      showSessionExpired();
+  async function handleHostSessionStatus(status, reason, sessionToken) {
+    if (closed || token !== sessionToken) return;
+    if (status === 401 && hostSessionEstablished) {
+      try {
+        const r = await fetch("/wm/room?room=" + encodeURIComponent(ROOM));
+        if (r.status === 404 || r.status === 410) {
+          const j = await r.json().catch(() => ({}));
+          status = r.status;
+          reason = j.reason;
+        }
+      } catch (_) {}
     }
-  }
-
-  async function handleHostSessionStatus(status) {
-    if (status === 401) await handle401();
-    else if (status === 404 || status === 410) {
-      if (!closed) showClosed(closedMsg());
+    if (closed || token !== sessionToken) return;
+    if (status === 404 || status === 410) {
+      showClosed(status === 404 ? "missing" : reason);
+    } else if (status === 401) {
+      if (hostSessionEstablished) showTakeover();
+      else showSessionExpired();
     }
   }
 
@@ -221,20 +214,18 @@
     source.addEventListener("state", (e) => {
       if (closed || es !== source) return;
       S = JSON.parse(e.data);
-      if (S.closed) return showClosed(closedMsg());
+      if (S.closed) return showClosed(S.closed);
+      if (playbackIntent && (playbackIntent.id !== S.now?.id ||
+          playbackIntent.revision <= S.playback.revision)) {
+        playbackIntent = null;
+      }
       render();
       handleCmd();
       syncPlayer();
     });
     source.addEventListener("closed", (e) => {
-      if (es !== source) return;
-      source.close();
-      const reason = (JSON.parse(e.data || "{}") || {}).reason;
-      showClosed(
-        reason === "timeout"
-          ? closedMsg()
-          : "ห้องนี้ถูกปิดแล้ว"
-      );
+      if (closed || es !== source) return;
+      showClosed(JSON.parse(e.data).reason);
     });
     source.onerror = () => {
       if (es !== source) return;
@@ -251,9 +242,14 @@
       checkHostSession();
     };
     fetch("/wm/room?room=" + encodeURIComponent(ROOM))
-      .then((r) => (r.ok ? r.json() : null))
-      .then((s) => {
-        if (s && !S && !closed) {
+      .then(async (r) => {
+        const s = await r.json().catch(() => null);
+        if (closed || es !== source) return;
+        if (r.status === 404 || r.status === 410) {
+          return showClosed(r.status === 404 ? "missing" : s?.reason);
+        }
+        if (r.ok && s && !S) {
+          if (s.closed) return showClosed(s.closed);
           S = s;
           render();
           // state มาแล้ว (pos/at) ค่อยสร้าง/เริ่ม player ได้ถูกต้อง ได้ต่อเพลง-เวลาเดิม
@@ -274,13 +270,15 @@
     store.del("wm.hostToken." + ROOM);
     // หยุดเพลง + ล้าง player/คิว/QR ไม่ให้อะไรค้าง (เสียง/รายการ/โค้ดสแกน)
     try { if (playerReady && player && player.stopVideo) player.stopVideo(); } catch (_) {}
+    restorePauseSound();
     try { if (player && player.destroy) player.destroy(); } catch (_) {}
     const plainFrame = document.querySelector("#stage iframe.plain");
     if (plainFrame) plainFrame.remove();
     const tapBtn = document.querySelector("#stage .tapplay");
     if (tapBtn) tapBtn.remove();
-    player = null; playerReady = false; currentId = null;
-    stuckSince = 0; endedNudgeAt = 0; errRetries = 0;
+    player = null; playerReady = false; currentItemId = null;
+    playbackIntent = null;
+    resetPlaybackTracking();
     S = null;
     $("#queue").innerHTML = "";
     $("#qcount").textContent = "";
@@ -300,16 +298,18 @@
     $("#startOv").classList.remove("hidden");
     $("#pwKey").value = ROOM || cleanName($("#pwKey").value);
     $("#pw").value = "";
-    $("#gateErr").textContent = window.t(msg || (roomClosed ? "ห้องนี้ถูกปิดแล้ว" : "เซสชันหมดอายุ  ใส่รหัสห้องอีกครั้ง"));
+    gateError(msg);
     $("#startLabel").textContent = window.t(roomClosed ? "เปิดห้องใหม่" : "เปิดห้อง");
     $("#takeBtn").classList.add("hidden");
     document.title = "WaterMusic";
     $("#pw").focus();
   }
 
-  function showClosed(msg) {
-    // ปิดห้องเอง: override เป็น "ห้องนี้ถูกปิดแล้ว" เสมอ ไม่ว่า caller ไหนจะส่งข้อความอะไรมา
-    if (selfClosing) msg = "ห้องนี้ถูกปิดแล้ว";
+  function showClosed(reason) {
+    if (closed) return;
+    let msg = "ห้องนี้ถูกปิดแล้ว";
+    if (reason === "timeout") msg = "ห้องนี้หมดอายุแล้ว เปิดห้องใหม่ด้วยชื่อเดิมได้เลย";
+    else if (reason === "missing") msg = "";
     returnToGate(msg, true);
   }
   function showSessionExpired() {
@@ -317,7 +317,6 @@
   }
   function showTakeover() {
     returnToGate("", false);
-    $("#gateErr").textContent = "";
     $("#takeoverOv").classList.remove("hidden");
     const ok = $("#takeoverOk");
     if (ok) ok.focus();
@@ -352,11 +351,7 @@
     $("#nowTitle").innerHTML = now ? esc(now.title) : window.t("ยังไม่มีเพลง");
     document.title = "WaterMusic";
 
-    const playing = S.playback.playing;
-    const playLabel = $("#cPlayLabel");
-    if (playLabel) playLabel.textContent = window.t(playing ? "หยุด" : "เล่น");
-    const playIcon = $("#cPlay use");
-    if (playIcon) playIcon.setAttribute("href", playing ? "#i-pause" : "#i-play");
+    renderPlayButton();
     $("#cPlay").disabled = !now;
     $("#cSkip").disabled = !now;
     const accL = $("#cAcceptLabel");
@@ -403,9 +398,12 @@
       return;
     }
     const pb = S.playback;
+    const playing = wantsPlayback();
     const running = pb.playing && S.hostActive !== false;
     let pos = 0;
-    if (playerReady && player && player.getCurrentTime) {
+    if (!playing) {
+      pos = playbackIntent?.pos ?? pb.pos;
+    } else if (currentPlayerReady()) {
       try { pos = player.getCurrentTime() || 0; } catch (_) { pos = 0; }
     } else {
       pos = pb.pos + (running ? Math.max(0, Date.now() / 1000 - pb.at) : 0);
@@ -425,19 +423,127 @@
   // ---------------------------------------------------------------- //
   // เครื่องเล่น YouTube (ฝั่งซ้าย)
   // ---------------------------------------------------------------- //
-  let player = null, playerReady = false, ytReady = false, currentId = null;
+  let player = null, playerReady = false, ytReady = false, currentItemId = null;
   let apiRequested = false, apiRequestedAt = 0, fbTimer = null, plainStart = 0;
-  let lastLoadAt = 0, skipToastAt = 0, lastSkipSeen = 0, stuckSince = 0, errRetries = 0;
+  let skipToastAt = 0, lastSkipSeen = 0, stuckSince = 0, errRetries = 0, endedNudgeAt = 0;
+  let playbackIntent = null, hasPlayed = false, awaitingPause = false;
+  let mutedForPause = false, plainOffset = 0;
   let lastPosSent = 0, lastPosSentAt = 0;
+  const appleDevice = /\b(?:iPhone|iPad|iPod|Macintosh)\b/.test(navigator.userAgent);
+
+  function wantsPlayback() {
+    return !!S?.now && (playbackIntent?.playing ?? S.playback.requestedPlaying ?? S.playback.playing);
+  }
+
+  function playbackRevision() {
+    return playbackIntent?.revision ?? S?.playback.revision ?? 0;
+  }
+
+  function renderPlayButton() {
+    const playing = wantsPlayback();
+    const label = $("#cPlayLabel");
+    if (label) label.textContent = window.t(playing ? "หยุด" : "เล่น");
+    const icon = $("#cPlay use");
+    if (icon) icon.setAttribute("href", playing ? "#i-pause" : "#i-play");
+  }
+
+  function reportPlayback(body) {
+    return report({ ...body, id: S.now.id, revision: playbackRevision() });
+  }
+
+  function sendPlaybackIntent() {
+    const intent = playbackIntent;
+    if (!intent || intent.sending) return;
+    const { id, revision, playing, pos } = intent;
+    intent.sending = true;
+    report({ id, revision, playing, pos }).finally(() => { intent.sending = false; });
+  }
+
+  function requestPlayback(playing, pos) {
+    playbackIntent = { id: S.now.id, revision: playbackRevision() + 1, playing, pos };
+    lastPosSent = pos;
+    lastPosSentAt = Date.now();
+    stuckSince = 0;
+    renderPlayButton();
+    sendPlaybackIntent();
+  }
+
+  function currentPlayerReady() {
+    return playerReady && player && currentItemId === S?.now?.id;
+  }
+
+  function resetPlaybackTracking() {
+    hasPlayed = false;
+    awaitingPause = false;
+    lastPosSentAt = 0;
+    stuckSince = 0;
+    errRetries = 0;
+    endedNudgeAt = 0;
+  }
+
+  function waitingToPlay() {
+    const st = player.getPlayerState();
+    return st === YT.PlayerState.UNSTARTED || st === YT.PlayerState.CUED ||
+      (st === YT.PlayerState.PAUSED && !hasPlayed);
+  }
+
+  function retryWhilePlaying(fn, delay) {
+    const activePlayer = player;
+    const itemId = currentItemId;
+    const revision = playbackRevision();
+    setTimeout(() => {
+      if (player === activePlayer && currentItemId === itemId && S?.now?.id === itemId &&
+          playbackRevision() === revision && wantsPlayback()) fn();
+    }, delay);
+  }
+
+  function currentPosition() {
+    if (currentPlayerReady()) {
+      try { return player.getCurrentTime() || 0; } catch (_) {}
+    }
+    if (player?.plain && currentItemId === S?.now?.id) {
+      return plainOffset + (Date.now() - plainStart) / 1000;
+    }
+    return playbackIntent?.pos ?? S?.playback.pos ?? 0;
+  }
+
+  function startPosition() {
+    const pb = S.playback;
+    const elapsed = !playbackIntent && pb.playing && pb.at ? Math.max(0, Date.now() / 1000 - pb.at) : 0;
+    return Math.max(0, Math.floor((playbackIntent?.pos ?? pb.pos ?? 0) + elapsed));
+  }
+
+  function muteForPause() {
+    if (!appleDevice || mutedForPause) return;
+    try {
+      if (!player.isMuted()) {
+        player.mute();
+        mutedForPause = true;
+      }
+    } catch (_) {}
+  }
+
+  function restorePauseSound() {
+    if (!mutedForPause) return;
+    try { player.unMute(); } catch (_) {}
+    mutedForPause = false;
+  }
+
+  function pausePlayer() {
+    muteForPause();
+    try { player.pauseVideo(); } catch (_) { awaitingPause = false; }
+  }
+
+  function removeTapToPlay() {
+    $("#stage .tapplay")?.remove();
+  }
 
   // Safari/iPad (และบางเบราว์เซอร์) บังคับต้องมี user gesture ก่อนเล่นเสียง
   // — แตะ/คลิก/พิมพ์อะไรก็ได้ ปลดล็อกเล่นทันทีถ้ายังค้างอยู่ (คงไว้ถาวร ไม่โดน gesture ที่ไม่เกี่ยวข้องกินไป)
-  function unlockPlaybackOnce() {
-    if (!S || !S.now || !S.playback.playing || !playerReady || !player) return;
+  function unlockPlaybackOnce(e) {
+    if (!wantsPlayback() || !currentPlayerReady() || e.target?.closest?.("#cPlay, .tapplay")) return;
     try {
-      const st = player.getPlayerState();
-      const idle = st === YT.PlayerState.UNSTARTED || st === YT.PlayerState.CUED || st === YT.PlayerState.PAUSED;
-      if (idle) player.playVideo();
+      if (waitingToPlay()) player.playVideo();
     } catch (_) {}
   }
   ["pointerdown", "keydown", "touchstart"].forEach((evt) =>
@@ -487,23 +593,26 @@
     document.head.appendChild(tag);
     clearTimeout(fbTimer);
     fbTimer = setTimeout(() => {
-      if (!playerReady && !player && S && S.now) {
-        mountPlainEmbed(S.now.videoId);
+      if (!playerReady && !player && wantsPlayback()) {
+        mountPlainEmbed();
         toast("ใช้ตัวเล่นแบบง่าย ควบคุมด้วยปุ่มของ YouTube เอง", "");
       }
     }, 5000);
   }
 
-  function mountPlainEmbed(id) {
+  function mountPlainEmbed() {
     const stage = $("#stage");
-    if (!stage || !id || stage.querySelector("iframe.plain")) return;
+    if (!stage || !wantsPlayback() || stage.querySelector("iframe.plain")) return;
     const frame = document.createElement("iframe");
     frame.className = "plain";
-    frame.src = "https://www.youtube.com/embed/" + encodeURIComponent(id) + "?rel=0&playsinline=1&autoplay=1&cc_load_policy=0";
+    plainOffset = startPosition();
+    frame.src = "https://www.youtube.com/embed/" + encodeURIComponent(S.now.videoId) +
+      "?rel=0&playsinline=1&autoplay=1&cc_load_policy=0&start=" + plainOffset;
     frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
     frame.allowFullscreen = true;
     stage.insertBefore(frame, $("#idle"));
     player = { plain: true };
+    currentItemId = S.now.id;
     plainStart = Date.now();
     $("#idle").classList.add("hidden");
   }
@@ -515,8 +624,7 @@
     btn.className = "btn tapplay";
     btn.innerHTML = '<svg class="ic solid"><use href="#i-play"></use></svg> ' + window.t("แตะเพื่อเล่น");
     btn.onclick = () => {
-      try { player && player.playVideo && player.playVideo(); } catch (_) {}
-      report({ playing: true });
+      if (wantsPlayback() && currentPlayerReady()) resumePlayback();
       btn.remove();
     };
     stage.appendChild(btn);
@@ -527,76 +635,92 @@
     if (!ytReady) {
       loadYTApi();
       if (apiRequestedAt && Date.now() - apiRequestedAt > 5000) {
-        mountPlainEmbed(S.now.videoId);
+        mountPlainEmbed();
       }
       return;
     }
-    lastLoadAt = Date.now();
-    // เริ่ม/ต่อจาเวลาที่ค้างไว้ก่อนหน้า refresh (pos + วินาทีที่เดินไปแล้ว) + อนุญาต autoplay ใน iframe
-    const pb0 = (S && S.playback) || {};
-    let startSec = 0;
-    if (pb0.pos != null && pb0.at) {
-      const elapsed = pb0.playing ? Math.max(0, Date.now() / 1000 - pb0.at) : 0;
-      startSec = Math.max(0, Math.floor((pb0.pos || 0) + elapsed));
-    }
+    const startSec = startPosition();
+    const autoplay = wantsPlayback();
+    currentItemId = S.now.id;
     player = new YT.Player("player", {
       width: "100%",
       height: "100%",
       videoId: S.now.videoId,
       playerVars: {
         rel: 0, playsinline: 1, modestbranding: 1, cc_load_policy: 0, origin: location.origin,
-        autoplay: 1,
+        autoplay: autoplay ? 1 : 0,
         ...(startSec > 0 ? { start: startSec } : {}),
       },
       attributes: { allow: "autoplay" },
       events: {
-        onReady: () => {
+        onReady: (e) => {
+          if (e.target !== player) return;
           try {
             playerReady = true;
-            lastLoadAt = Date.now();
             killCaptions();
             player.setVolume(volume);
-            currentId = S.now ? S.now.videoId : null;
             // เผื่อบางเบราว์เซอร์ต้องการให้ iframe มี allow="autoplay" ชัด ๆ (Safari/iPad) เพิ่มเองอีกครั้ง
             try {
               const frame = $("#stage iframe.plain") || $("#stage") && $("#stage").querySelector("iframe");
               if (frame) frame.setAttribute("allow", "autoplay");
             } catch (_) {}
-            if (S.playback.playing) player.playVideo();
+            if (!currentPlayerReady()) return syncPlayer();
+            if (!wantsPlayback()) {
+              if (autoplay) {
+                awaitingPause = player.getPlayerState() !== YT.PlayerState.PAUSED;
+                pausePlayer();
+              }
+              return;
+            }
+            player.playVideo();
             // ถ้าบราวเซอร์บล็อกเล่นอัตโนมัติ ให้ปุ่มกดเล่นแทน (ครอบคลุม UNSTARTED/CUED ไม่ใช่แค่ PAUSED)
-            setTimeout(() => {
+            retryWhilePlaying(() => {
               try {
-                const st = player.getPlayerState();
-                const idle = st === YT.PlayerState.UNSTARTED || st === YT.PlayerState.CUED || st === YT.PlayerState.PAUSED;
-                if (S.playback.playing && idle) tapToPlay();
+                if (waitingToPlay()) tapToPlay();
               } catch (_) {}
             }, 1800);
           } catch (_) {}
         },
         onStateChange: (e) => {
-          const cur = () => { try { return player.getCurrentTime() || 0; } catch (_) { return 0; } };
+          if (e.target !== player || !currentPlayerReady()) return;
           if (e.data === YT.PlayerState.ENDED) {
-            lastLoadAt = Date.now();   // กัน pause ผีหลังจบเพลง
-            report({ ended: true, pos: 0, playing: true });
+            if (hasPlayed && wantsPlayback()) {
+              hasPlayed = false;
+              endedNudgeAt = Date.now();
+              reportPlayback({ ended: true });
+            }
           } else if (e.data === YT.PlayerState.PLAYING) {
+            if (!wantsPlayback()) {
+              if (awaitingPause) {
+                pausePlayer();
+                return;
+              }
+              requestPlayback(true, currentPosition()); // Play from YouTube's own controls.
+            }
+            restorePauseSound();
+            hasPlayed = true;
             errRetries = 0;
             killCaptions();
-            report({ playing: true, pos: cur() });
-            const tp = document.querySelector("#stage .tapplay");
-            if (tp) tp.remove();
+            reportPlayback({ pos: currentPosition() });
+            removeTapToPlay();
           } else if (e.data === YT.PlayerState.PAUSED) {
-            // "หยุด" ชั่วขณะระหว่างเปลี่ยนคลิป = ไม่นับ (กันเพลงใหม่ถูกดับ)
-            if (Date.now() - lastLoadAt > 2500) report({ playing: false, pos: cur() });
+            awaitingPause = false;
+            // Treat a pause after real playback as a control, including YouTube's own button.
+            if (wantsPlayback() && hasPlayed) {
+              muteForPause();
+              requestPlayback(false, currentPosition());
+              removeTapToPlay();
+            }
           }
         },
-        onError: () => {
+        onError: (e) => {
+          if (e.target !== player || currentItemId !== S?.now?.id || !wantsPlayback()) return;
           // เล่นไม่ได้ — หน่วง 1s แล้วโหลดคลิปใหม่ รวม 3 ครั้ง ก่อนข้ามพร้อมแจ้ง (failed)
           errRetries += 1;
-          if (S && S.now && errRetries <= 3) {
-            setTimeout(() => {
+          if (errRetries <= 3) {
+            retryWhilePlaying(() => {
               try {
-                if (!S || !S.now) return;
-                lastLoadAt = Date.now();
+                hasPlayed = false;
                 killCaptions();
                 player.loadVideoById(S.now.videoId);
               } catch (_) {}
@@ -606,83 +730,80 @@
           errRetries = 0;
           skipToastAt = Date.now();
           toast("ไม่สามารถเล่นวีดีโอได้", "err");
-          report({ ended: true, error: true, pos: 0, playing: true });
+          reportPlayback({ ended: true, error: true });
         },
       },
     });
   }
 
   function syncPlayer() {
-    ensurePlayer();
-    if (player && player.plain && S) {
-      const fid = S.now ? S.now.videoId : null;
-      if (fid && fid !== currentId) {
-        currentId = fid;
-        const frame = $("#stage").querySelector("iframe.plain");
-        if (frame) {
-          frame.src = "https://www.youtube.com/embed/" + encodeURIComponent(fid) + "?rel=0&playsinline=1&autoplay=1&cc_load_policy=0";
-        }
-        plainStart = Date.now();
-      }
-      return;
+    const now = S?.now;
+    const nowId = now?.id ?? null;
+    if (player?.plain && (currentItemId !== nowId || !wantsPlayback())) {
+      $("#stage iframe.plain")?.remove();
+      player = null;
+      currentItemId = null;
     }
+    ensurePlayer();
     if (!playerReady || !player || !S) return;
-    const nowId = S.now ? S.now.videoId : null;
     try {
-      if (nowId !== currentId) {
-        currentId = nowId;
-        const staleTap = document.querySelector("#stage .tapplay");
-        if (staleTap) staleTap.remove();
-        if (!nowId) return player.stopVideo();
-        lastLoadAt = Date.now();
-        errRetries = 0;
-        if (S.playback.playing) {
-          player.loadVideoById(nowId);
+      if (nowId !== currentItemId) {
+        currentItemId = nowId;
+        resetPlaybackTracking();
+        removeTapToPlay();
+        if (!nowId) {
+          player.stopVideo();
+          restorePauseSound();
+          return;
+        }
+        if (wantsPlayback()) {
+          restorePauseSound();
+          player.loadVideoById(now.videoId);
           setTimeout(killCaptions, 500);
           // loadVideoById พยายามเล่นเองอยู่แล้ว แต่ถ้าโดนบล็อก ให้สั่งซ้ำอีกครั้ง
-          setTimeout(() => {
-            try {
-              if (S.playback.playing) player.playVideo();
-            } catch (_) {}
+          retryWhilePlaying(() => {
+            try { if (waitingToPlay()) player.playVideo(); } catch (_) {}
           }, 700);
         } else {
-          player.cueVideoById(nowId);
-          player.pauseVideo();
+          pausePlayer();
+          player.cueVideoById(now.videoId, startPosition());
           setTimeout(killCaptions, 500);
         }
         return;
       }
       if (!nowId) return;
-      // เล่นต่อเมื่อระบบบอกว่า "กำลังเล่น" — การหยุดเป็นหน้าที่ปุ่ม/เครื่องเล่นโดยตรง
-      const st = player.getPlayerState();
-      if (S.playback.playing && st !== YT.PlayerState.PLAYING &&
-          st !== YT.PlayerState.BUFFERING && st !== YT.PlayerState.ENDED) {
-        player.playVideo();
+      if (wantsPlayback()) {
+        if (waitingToPlay()) player.playVideo();
+      } else if (!awaitingPause) {
+        const st = player.getPlayerState();
+        if (st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING) {
+          awaitingPause = true;
+          pausePlayer();
+        }
       }
     } catch (_) {}
   }
 
-  // รายงานสถานะ "จริง" ของเครื่องเล่น — ห้ามฟันธง "หยุด" ในช่วงเปลี่ยนคลิป
-  // (จุดที่ทำให้เพลงใหม่ถูกดับ ไม่เล่นเอง)
+  // Report time independently of play/pause, which is sent only on a control change.
   setInterval(() => {
     if (!S || !S.now) return;
-    if (player && player.plain) {
+    sendPlaybackIntent();
+    if (player?.plain && currentItemId === S.now.id) {
       // ตัวเล่นแบบง่ายอ่านเวลาไม่ได้ — ไล่เวลาโดยประมาณ
-      report({ pos: (Date.now() - plainStart) / 1000, playing: true });
+      if (wantsPlayback()) reportPlayback({ pos: currentPosition() });
       return;
     }
-    if (!playerReady) return;
+    if (!currentPlayerReady()) return;
     try {
       const st = player.getPlayerState();
-      const playing = st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING;
+      const playing = st === YT.PlayerState.PLAYING || (hasPlayed && st === YT.PlayerState.BUFFERING);
       const paused = st === YT.PlayerState.PAUSED;
-      if (!playing && !paused) return;                       // ENDED/UNSTARTED/CUED = ช่วงเปลี่ยนเพลง
-      if (paused && Date.now() - lastLoadAt < 2500) return;   // pause ผีระหว่างโหลด
+      if (wantsPlayback() ? !playing : !paused) return;
+      if (paused) awaitingPause = false;
       const t = player.getCurrentTime() || 0;
-      report({
+      reportPlayback({
         pos: t,
         dur: player.getDuration() || 0,
-        playing,
       });
       lastPosSent = t;
       lastPosSentAt = Date.now();
@@ -691,14 +812,12 @@
 
   // ลาก/seek วิดีโอ = เวลากระโดด — แจ้งทุกจอทันที ไม่ต้องรอรอบรายงาน
   setInterval(() => {
-    if (!S || !S.now || !playerReady || !player || !lastPosSentAt) return;
+    if (!currentPlayerReady() || !lastPosSentAt || awaitingPause) return;
     try {
       const t = player.getCurrentTime() || 0;
-      const expected = lastPosSent + (S.playback.playing ? (Date.now() - lastPosSentAt) / 1000 : 0);
+      const expected = lastPosSent + (wantsPlayback() ? (Date.now() - lastPosSentAt) / 1000 : 0);
       if (Math.abs(t - expected) > 2.2) {
-        const st = player.getPlayerState();
-        const nowPlaying = st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING;
-        report({ pos: t, dur: player.getDuration() || 0, playing: nowPlaying });
+        reportPlayback({ pos: t, dur: player.getDuration() || 0 });
         lastPosSent = t;
         lastPosSentAt = Date.now();
       }
@@ -707,28 +826,24 @@
 
   // เล่นอัตโนมัติ: บราวเซอร์ทีวีมักบล็อก autoplay ของเพลงใหม่ — คอยสั่งเล่นซ้ำจนกว่าจะติด
   setInterval(() => {
-    if (!S || !S.now || !S.playback.playing || !playerReady || !player) { stuckSince = 0; return; }
+    if (!wantsPlayback() || !currentPlayerReady()) { stuckSince = 0; return; }
     try {
-      const st = player.getPlayerState();
-      const idle = st === YT.PlayerState.UNSTARTED || st === YT.PlayerState.CUED || st === YT.PlayerState.PAUSED;
-      if (!idle) { stuckSince = 0; return; }
+      if (!waitingToPlay()) { stuckSince = 0; return; }
       player.playVideo();
       // ค้างนานเกิน 5 วิ = โหลดไม่เข้าจริง ๆ ให้ยิงคลิปเดิมใหม่ทั้งคลิป
       if (!stuckSince) stuckSince = Date.now();
       else if (Date.now() - stuckSince > 5000) {
         stuckSince = 0;
-        lastLoadAt = Date.now();
+        hasPlayed = false;
         killCaptions();
         try { player.loadVideoById(S.now.videoId); } catch (_) {}
         banner("กำลังลองเล่นอีกครั้ง", S.now.title || "");
         return;
       }
       // ถ้ายังไม่เล่นอีกใน 1.4 วิ = ถูกบล็อกแน่ ๆ ให้ปุ่มแตะเล่นแทน (ครอบคลุม UNSTARTED/CUED ด้วย)
-      setTimeout(() => {
+      retryWhilePlaying(() => {
         try {
-          const s2 = player.getPlayerState();
-          const idle2 = s2 === YT.PlayerState.UNSTARTED || s2 === YT.PlayerState.CUED || s2 === YT.PlayerState.PAUSED;
-          if (S.playback.playing && idle2) tapToPlay();
+          if (waitingToPlay()) tapToPlay();
         } catch (_) {}
       }, 1400);
     } catch (_) {}
@@ -736,16 +851,15 @@
 
   // เผื่อรายงาน "เพลงจบ" รอบแรกลอยหาย — ถ้าเครื่องเล่นค้างที่ ENDED นานผิดปกติ
   // แต่ระบบยังไม่ไปเพลงถัดไป ให้แจ้งซ้ำ (จำกัดความถี่ครั้งละ 3 วินาที)
-  let endedNudgeAt = 0;
   setInterval(() => {
-    if (!S || !S.now || !playerReady || !player) return;
+    if (!wantsPlayback() || !currentPlayerReady()) return;
     try {
       const st = player.getPlayerState();
       if (st !== YT.PlayerState.ENDED) { endedNudgeAt = 0; return; }
-      if (S.now.videoId !== currentId) return;   // มีเพลงใหม่แล้ว ระบบเดินหน้าแล้ว
+      if (!hasPlayed && !endedNudgeAt) return;
       if (endedNudgeAt && Date.now() - endedNudgeAt < 3000) return;
       endedNudgeAt = Date.now();
-      report({ ended: true, pos: 0, playing: true });
+      reportPlayback({ ended: true });
     } catch (_) {}
   }, 1500);
 
@@ -757,33 +871,45 @@
   }
 
   function togglePlay() {
-    if (!playerReady) return;
+    if (!S?.now) return;
+    if (!wantsPlayback()) return resumePlayback();
+    const pos = currentPosition();
+    if (currentPlayerReady()) {
+      try {
+        awaitingPause = player.getPlayerState() !== YT.PlayerState.PAUSED || !hasPlayed;
+        pausePlayer();
+      } catch (_) {}
+    }
+    requestPlayback(false, pos);
+    removeTapToPlay();
+    if (player?.plain) syncPlayer();
+  }
+
+  function resumePlayback(fromStart = false) {
+    requestPlayback(true, fromStart ? 0 : currentPosition());
+    if (!currentPlayerReady()) return syncPlayer();
+    hasPlayed = false;
+    awaitingPause = false;
     try {
-      const st = player.getPlayerState();
-      const cur = player.getCurrentTime() || 0;
-      if (st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING) {
-        player.pauseVideo();
-        report({ playing: false, pos: cur });
-      } else {
-        player.playVideo();
-        report({ playing: true, pos: cur });
-      }
+      if (fromStart) player.seekTo(0, true);
+      restorePauseSound();
+      player.playVideo();
     } catch (_) {}
   }
 
   function restart() {
-    if (!playerReady) return;
-    try {
-      player.seekTo(0, true);
-      player.playVideo();
-      report({ pos: 0, playing: true });
-      toast("เริ่มใหม่ตั้งแต่ต้น", "ok");
-    } catch (_) {}
+    if (!currentPlayerReady()) return;
+    resumePlayback(true);
+    toast("เริ่มใหม่ตั้งแต่ต้น", "ok");
   }
 
   function handleCmd() {
     if (!S || !S.cmd || started !== true) return;
-    if (S.cmd.seq === lastCmdSeq) return;
+    if (lastCmdSeq === null) {
+      lastCmdSeq = S.cmd.seq;
+      return;
+    }
+    if (S.cmd.seq <= lastCmdSeq) return;
     lastCmdSeq = S.cmd.seq;
     const a = S.cmd.action;
     if (a === "toggle") togglePlay();
@@ -922,11 +1048,11 @@
   };
   $("#cClose").onclick = async () => {
     if (!confirm(window.t("ปิดห้อง") + " " + ROOM + "?")) return;
-    selfClosing = true;
-    store.set(selfClosedKey(), "1");
+    const sessionToken = token;
     try {
       await post("/wm/admin/close");
-      toast("ปิดห้องแล้ว", "ok");
+      if (token === sessionToken) showClosed("admin");
+      if (closed) toast("ปิดห้องแล้ว", "ok");
     } catch (_) {}
   };
 

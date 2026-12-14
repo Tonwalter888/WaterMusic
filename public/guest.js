@@ -19,13 +19,6 @@
   let S = null;
   let adminToken = store.get("wm.admin." + ROOM) || "";
   let closed = false;
-  let selfClosing = false; // ผู้ดูแลสั่งปิดห้องเอง — ใช้แยก "ห้องหมดอายุเอง" จาก "ปิดเอง"
-  function closedMsg() {
-    // ใช้ตัวแปร selfClosing โดยตรง (กัน localStorage ถูกบล็อก/เขียนไม่สำเร็จแบบเงียบ ๆ)
-    return selfClosing || store.get("wm.selfClosed." + ROOM)
-      ? `${window.t("ห้อง")} ${ROOM} ${window.t("ถูกปิดแล้ว")}`
-      : `${window.t("ห้อง")} ${ROOM} ${window.t("หมดอายุหรือถูกปิดแล้ว กำลังกลับไปเมนูหลัก")}`;
-  }
 
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -57,6 +50,7 @@
   }
 
   function toast(msg, kind) {
+    if (closed) return;
     for (const old of activeToasts) dismissToast(old);
     const k = kind === "ok" ? "ok" : kind === "err" ? "err" : "info";
     const t = document.createElement("div");
@@ -75,7 +69,10 @@
       : {};
     const r = await fetch(path, opts);
     const j = await r.json().catch(() => ({}));
-    if (r.status === 410) { showClosed(`${window.t("ห้อง")} ${ROOM} ${window.t("ถูกปิดแล้ว")}`); throw new Error(window.t("ห้องถูกปิดแล้ว")); }
+    if (r.status === 410) {
+      showClosed(j.reason);
+      throw new Error(j.error || "ห้องถูกปิดแล้ว");
+    }
     if (!r.ok) {
       const msg = j.error || "เกิดข้อผิดพลาด";
       if ((r.status === 401 || (r.status === 403 && msg.includes("เฉพาะ"))) && adminToken) {
@@ -215,10 +212,10 @@
 
     const isStaff = !!adminToken;
 
-    // ปุ่มหยุด/เล่นในแถบผู้ดูแล: สลับป้าย+ไอคอนตามสถานะจริงอัตโนมัติ
+    // ปุ่มหยุด/เล่นในแถบผู้ดูแลใช้สถานะคำสั่งเดียวกับปุ่มบนจอใหญ่
     const ap = $("#adminPlayLabel");
     if (ap) {
-      const playing = S.playback.playing;
+      const playing = S.playback.requestedPlaying ?? S.playback.playing;
       ap.textContent = window.t(playing ? "หยุด" : "เล่น");
       const apIcon = $("#adminPlay use");
       if (apIcon) apIcon.setAttribute("href", playing ? "#i-pause" : "#i-play");
@@ -301,11 +298,8 @@
       }
       if (ad && ad.dataset.admin === "close") {
         if (!confirm(`${window.t("ปิดห้อง")} ${ROOM}?`)) return;
-        selfClosing = true;
-        store.set("wm.selfClosed." + ROOM, "1");
         await api("/wm/admin/close", { room: ROOM, token: adminToken });
-        // แสดงข้อความ "ถูกผู้ดูแลปิดแล้ว" ตรง ๆ ทันที (กัน fallback อื่นของ SSE/โหมดอื่นมาทับด้วย "หมดอายุ")
-        showClosed(`${window.t("ห้อง")} ${ROOM} ${window.t("ถูกผู้ดูแลปิดแล้ว")}`);
+        showClosed("admin");
       }
       if (rm) {
         const row = rm.closest(".song");
@@ -420,26 +414,30 @@
 
   // หน้าสำรอง (ชื่อห้องผิด / ห้องถูกปิด)
   // ---------------------------------------------------------------- //
-  function showClosed(msg) {
-    // ปิดห้องเองจากผู้ดูแล: override เป็น "ถูกผู้ดูแลปิดแล้ว" เสมอ ไม่ว่า caller ไหนจะร้องเรียนอะไรมา
-    // (กัน fallback ทุกทางทับด้วย "หมดอายุ" โดยไม่ต้องพึ่ง loader localStorage หรือเงื่อนไขก่อนมีการพูดคุย)
-    if (selfClosing) {
-      msg = `${window.t("ห้อง")} ${ROOM} ${window.t("ถูกผู้ดูแลปิดแล้ว")}`;
-    }
+  function showClosed(reason, entering = false) {
+    if (closed) return;
     closed = true;
     clearTimeout(reconnectTimer);
     if (es) {
       try { es.close(); } catch (_) {}
       es = null;
     }
+    S = null;
+    for (const old of activeToasts) dismissToast(old);
     setAdmin("");
     $("#guest").classList.add("hidden");
     $("#adminBtn").classList.add("hidden");
     $("#adminForm").classList.add("hidden");
     $("#hostBtn").classList.add("hidden");
     $("#landing").classList.remove("hidden");
-    $("#landingMsg").textContent = msg;
-    $("#joinKey").value = "";
+    const roomName = entering ? `"${ROOM}"` : ROOM;
+    let msg = entering ? "ถูกปิดแล้ว สร้างห้องใหม่ด้วยชื่อห้องเดิมได้เลย" : "ถูกปิดแล้ว";
+    if (reason === "admin") msg = "ถูกผู้ดูแลปิดแล้ว";
+    else if (reason === "timeout") msg = "ปิดแล้ว (จอใหญ่ไม่อยู่นานเกิน 5 นาที)";
+    $("#landingMsg").textContent = reason === "missing"
+      ? `${window.t("ไม่มีห้อง")} "${ROOM}" ${window.t("ลองเช็กชื่อห้องอีกที")}`
+      : `${window.t("ห้อง")} ${roomName} ${window.t(msg)}`;
+    $("#joinKey").value = entering ? ROOM : "";
     document.title = "WaterMusic";
   }
 
@@ -455,16 +453,11 @@
   let es = null;
   let reconnectTimer = null;
 
-  async function roomEndedMessage() {
-    if (closed) return false; // มีการปิดอย่างถูกต้องไปแล้ว ไม่ต้องทับข้อความ
-    try {
-      const r = await fetch("/wm/room?room=" + encodeURIComponent(ROOM));
-      if (r.status !== 404 && r.status !== 410) return false;
-      if (!closed) showClosed(closedMsg());
-      return true;
-    } catch (_) {
-      return false;
-    }
+  async function showRoomEnd(r, entering = false) {
+    if (r.status !== 404 && r.status !== 410) return false;
+    const reason = r.status === 404 ? "missing" : (await r.json().catch(() => ({}))).reason;
+    showClosed(reason, entering);
+    return true;
   }
 
   function connect() {
@@ -475,27 +468,23 @@
     source.addEventListener("state", (e) => {
       if (closed || es !== source) return;
       S = JSON.parse(e.data);
-      if (S.closed) return showClosed(`${window.t("ห้อง")} ${ROOM} ${window.t("ถูกปิดแล้ว")}`);
+      if (S.closed) return showClosed(S.closed);
       render();
     });
     source.addEventListener("closed", (e) => {
       if (closed || es !== source) return;
-      const reason = (JSON.parse(e.data) || {}).reason;
-      source.close();
-      showClosed(
-        reason === "admin"
-          ? `${window.t("ห้อง")} ${ROOM} ${window.t("ถูกผู้ดูแลปิดแล้ว")}`
-          : reason === "timeout"
-            ? closedMsg()
-            : `${window.t("ห้อง")} ${ROOM} ${window.t("ปิดแล้ว (จอใหญ่ไม่อยู่นานเกิน 5 นาที)")}`
-      );
+      showClosed(JSON.parse(e.data).reason);
     });
     source.onerror = async () => {
       if (es !== source) return;
       source.close();
       es = null;
       if (closed) return;
-      if (await roomEndedMessage() || closed) return;
+      try {
+        const r = await fetch("/wm/room?room=" + encodeURIComponent(ROOM));
+        if (await showRoomEnd(r)) return;
+      } catch (_) {}
+      if (closed) return;
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(connect, 2500);
     };
@@ -507,19 +496,7 @@
     $("#roomFullName").textContent = ROOM;
     try {
       const r = await fetch("/wm/room?room=" + encodeURIComponent(ROOM));
-      if (r.status === 404) {
-        $("#landing").classList.remove("hidden");
-        $("#landingMsg").textContent = `${window.t("ไม่มีห้อง")} "${ROOM}" ${window.t("ลองเช็กชื่อห้องอีกที")}`;
-        $("#joinKey").value = ROOM;
-        return;
-      }
-      if (r.status === 410) {
-        // ห้องถูกปิดไปแล้ว — แจ้งว่าใช้ชื่อห้องเดิมสร้างใหม่ได้
-        $("#landing").classList.remove("hidden");
-        $("#landingMsg").textContent = `${window.t("ห้อง")} "${ROOM}" ${window.t("ถูกปิดแล้ว สร้างห้องใหม่ด้วยชื่อห้องเดิมได้เลย")}`;
-        $("#joinKey").value = ROOM;
-        return;
-      }
+      if (await showRoomEnd(r, true)) return;
     } catch (_) {}
     store.set("wm.lastRoom", ROOM);
     document.title = "WaterMusic";
@@ -532,13 +509,14 @@
         const chk = await fetch(
           "/wm/admin/check?room=" + encodeURIComponent(ROOM) + "&token=" + encodeURIComponent(adminToken)
         );
+        if (await showRoomEnd(chk, true)) return;
         if (!chk.ok) {
           setAdmin("");
           toast("สิทธิ์ผู้ดูแลหมดอายุ", "err");
         }
       } catch (_) {}
     }
-    connect();
+    if (!closed) connect();
   }
 
   enterRoom();

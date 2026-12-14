@@ -138,6 +138,7 @@ def new_room(key: str, password: str) -> dict:
         "cmd_seq": 0,
         "cmd": None,
         "play_guard_until": 0.0,
+        "playback_revision": 0,
         "last_skip": None,
         "accepting": True,
         "fullscreen": False,
@@ -243,6 +244,8 @@ def public_state(room: dict, viewer: str = "") -> dict:
         "mine": sum(1 for i in room["queue"] if i.get("by") == viewer),
         "playback": {
             "playing": effective_playing(room),
+            "requestedPlaying": room["playing"],
+            "revision": room["playback_revision"],
             "pos": room["pos"],
             "at": room["at"],
             "dur": room["dur"] or (room["now"] or {}).get("duration") or 0,
@@ -554,14 +557,18 @@ def advance(room: dict) -> None:
     room["at"] = time.time()
 
 
-def close_room(room: dict, reason: str) -> None:
-    room["closed"] = reason
-    room["closed_at"] = time.time()
-    room["playing"] = False
-    room["now"] = None
-    room["queue"] = []
-    bump(room)
+def close_room(room: dict, reason: str) -> str:
+    with room["cond"]:
+        if room["closed"]:
+            return room["closed"]
+        room["closed"] = reason
+        room["closed_at"] = time.time()
+        room["playing"] = False
+        room["now"] = None
+        room["queue"] = []
+        bump(room)
     save_rooms()
+    return reason
 
 
 def cleanup_worker():
@@ -695,7 +702,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not room:
                     return self._json(404, {"error": "ไม่พบห้องชื่อนี้"})
                 if room["closed"]:
-                    return self._json(410, {"error": f"ห้องนี้ถูกปิดแล้ว ({room['closed']})"})
+                    return self._room_closed(room["closed"])
                 viewer = query.get("clientId", "")
                 touch_guest(room, viewer)
                 return self._json(200, public_state(room, viewer))
@@ -703,7 +710,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/wm/admin/check":
                 room = get_room(query.get("room", ""))
                 token = query.get("token", "")
-                if not room or room["closed"] or not self._is_admin(room, token):
+                if room and room["closed"]:
+                    return self._room_closed(room["closed"])
+                if not room or not self._is_admin(room, token):
                     return self._json(401, {"error": "โทเคนผู้ดูแลไม่ถูกต้อง"})
                 return self._json(200, {"ok": True})
 
@@ -712,11 +721,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not room:
                     return self._json(404, {"error": "ไม่พบห้องชื่อนี้"})
                 if room["closed"]:
-                    return self._json(410, {"error": "ห้องนี้ถูกปิดแล้ว"})
+                    return self._room_closed(room["closed"])
                 if not self._is_host(room, query.get("token", "")):
                     return self._json(401, {"error": "ไม่ใช่จอใหญ่ของห้องนี้"})
                 room["host_seen"] = time.time()
-                return self._json(200, {"ok": True})
+                return self._json(200, {"ok": True, "cmdSeq": room["cmd_seq"]})
 
             m = re.match(r"^/wm/events$", path)
             if m:
@@ -751,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
 
             return self._json(404, {"error": "not found"})
         except RoomClosed as exc:
-            return self._json(410, {"error": f"ห้องนี้ถูกปิดแล้ว ({exc})"})
+            return self._room_closed(str(exc))
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             return self._json(500, {"error": str(exc)})
@@ -808,17 +817,18 @@ class Handler(BaseHTTPRequestHandler):
                 item = make_item(info, client_id)
                 if not cached:
                     enrich_item(room, item)   # เติมชื่อ/ปกจริงเบื้องหลัง ไม่ขวางการตอบ
-                pos = 0
-                if room["now"] is None and host_active(room) and not room["queue"]:
-                    room["now"] = item
-                    room["playing"] = True
-                    room["pos"] = 0.0
-                    room["at"] = time.time()
-                    room["dur"] = item.get("duration") or 0
-                else:
-                    room["queue"].append(item)
-                    pos = len(room["queue"])
-                bump(room)
+                with room["cond"]:
+                    pos = 0
+                    if room["now"] is None and host_active(room) and not room["queue"]:
+                        room["now"] = item
+                        room["playing"] = True
+                        room["pos"] = 0.0
+                        room["at"] = time.time()
+                        room["dur"] = item.get("duration") or 0
+                    else:
+                        room["queue"].append(item)
+                        pos = len(room["queue"])
+                    bump(room)
                 return self._json(200, {"item": decorated(item, client_id), "pos": pos})
 
             if path == "/wm/remove":
@@ -838,20 +848,22 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/wm/skip":
                 room = get_or_die(body.get("room", ""))
-                now = room["now"]
-                if not now:
-                    return self._json(400, {"error": "ยังไม่มีเพลงกำลังเล่นอยู่"})
-                if body.get("id") and body.get("id") != now["id"]:
-                    return self._json(409, {"error": "เพลงนั้นไม่ได้กำลังเล่น"})
-                allowed = bool(body.get("clientId")) and now.get("by") == body.get("clientId")
-                allowed = allowed or self._is_staff(room, body.get("token", ""))
-                if not allowed:
-                    return self._json(
-                        403, {"error": "ข้ามได้เฉพาะเจ้าของเพลง จอใหญ่ หรือผู้ดูแลเท่านั้น"}
-                    )
-                advance(room)
-                bump(room)
-                return self._json(200, public_state(room, body.get("clientId", "")))
+                with room["cond"]:
+                    now = room["now"]
+                    if not now:
+                        return self._json(400, {"error": "ยังไม่มีเพลงกำลังเล่นอยู่"})
+                    if body.get("id") and body.get("id") != now["id"]:
+                        return self._json(409, {"error": "เพลงนั้นไม่ได้กำลังเล่น"})
+                    allowed = bool(body.get("clientId")) and now.get("by") == body.get("clientId")
+                    allowed = allowed or self._is_staff(room, body.get("token", ""))
+                    if not allowed:
+                        return self._json(
+                            403, {"error": "ข้ามได้เฉพาะเจ้าของเพลง จอใหญ่ หรือผู้ดูแลเท่านั้น"}
+                        )
+                    advance(room)
+                    bump(room)
+                    state = public_state(room, body.get("clientId", ""))
+                return self._json(200, state)
 
             if path == "/wm/host/claim":
                 key = room_key(body.get("room", ""))
@@ -898,6 +910,7 @@ class Handler(BaseHTTPRequestHandler):
                         "room": room["key"],
                         "token": host_raw,
                         "created": created,
+                        "cmdSeq": room["cmd_seq"],
                         "joinUrl": f"{PUBLIC_URL}{BASE_PATH}/r/{urllib.parse.quote(room['key'], safe='')}",
                     },
                     cookies=[self._set_auth_cookie(room["key"], host_raw)],
@@ -929,61 +942,15 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/wm/host/pos":
                 room = get_room(body.get("room", ""))
-                if not room or not self._is_host(room, body.get("token", "")):
+                if not room:
                     return self._json(401, {"error": "ไม่ใช่จอใหญ่ของห้องนี้"})
-                room["host_seen"] = time.time()
-                snapshot = (
-                    room["playing"],
-                    room["fullscreen"],
-                    room.get("dur"),
-                    room.get("last_skip"),
-                    (room["now"] or {}).get("id"),
-                )
-                seek_jump = False
-                if "pos" in body:
-                    incoming = max(0.0, float(body.get("pos") or 0))
-                    expected = float(room.get("pos") or 0) + (
-                        (time.time() - float(room.get("at") or 0)) if room.get("playing") else 0.0
-                    )
-                    # เวลากระโดดผิดปกติ = มีการลาก/seek วิดีโอ -> ต้องปล่อยให้ทุกจอรู้
-                    seek_jump = abs(incoming - expected) > 2.5
-                    room["pos"] = incoming
-                    room["at"] = time.time()
-                if "dur" in body and body.get("dur"):
-                    room["dur"] = float(body["dur"])
-                if "fullscreen" in body:
-                    room["fullscreen"] = bool(body.get("fullscreen"))
-                if "playing" in body:
-                    playing = bool(body["playing"])
-                    # ช่วง 8 วิแรกหลังเปลี่ยนเพลง อย่าเพิ่งฟันธงว่าหยุด
-                    # (pause ผีระหว่างโหลดเคยทำให้เพลงใหม่ไม่เล่นเอง)
-                    guard = (
-                        not playing
-                        and time.time() < float(room.get("play_guard_until") or 0)
-                        and float(body.get("pos") or 0) < 3
-                    )
-                    if not guard:
-                        room["playing"] = playing
-                if body.get("error") and room["now"]:
-                    # คลิปเล่นไม่ได้ (ติดจำกัดอายุ/สิทธิ์/ถูกลบ) — บอกทุกจอว่าถูกข้าม
-                    room["last_skip"] = {"at": time.time()}
-                if "ended" in body and body.get("ended") and room["now"]:
-                    advance(room)
-                changed = (
-                    snapshot
-                    != (
-                        room["playing"],
-                        room["fullscreen"],
-                        room.get("dur"),
-                        room.get("last_skip"),
-                        (room["now"] or {}).get("id"),
-                    )
-                )
-                if changed or seek_jump:
-                    # สิ่งเปลี่ยนจริง (เพลงใหม่/เล่น-หยุด/เต็มจอ/seek) = แจ้งทุกจอทันที
-                    bump(room)
-                else:
-                    schedule_save()
+                with room["cond"]:
+                    if not self._is_host(room, body.get("token", "")):
+                        return self._json(401, {"error": "ไม่ใช่จอใหญ่ของห้องนี้"})
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    room["host_seen"] = time.time()
+                    self._update_playback(room, body)
                 return self._json(200, "ok")
 
             if path == "/wm/host/accepting":
@@ -1028,12 +995,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(404, {"error": "ไม่พบห้องชื่อนี้"})
                 if not self._is_staff(room, body.get("token", "")):
                     return self._json(403, {"error": "เฉพาะจอใหญ่หรือผู้ดูแลเท่านั้น"})
-                close_room(room, "admin")
+                reason = close_room(room, "admin")
+                if reason != "admin":
+                    return self._room_closed(reason)
                 return self._json(200, "ok")
 
             return self._json(404, {"error": "not found"})
         except RoomClosed as exc:
-            return self._json(410, {"error": f"ห้องนี้ถูกปิดแล้ว ({exc})"})
+            return self._room_closed(str(exc))
         except LookupError as exc:
             return self._json(404, {"error": str(exc)})
         except ValueError as exc:
@@ -1043,6 +1012,68 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(500, {"error": str(exc)})
 
     # ---- helpers --------------------------------------------------------- #
+
+    def _room_closed(self, reason: str):
+        return self._json(410, {"error": "ห้องนี้ถูกปิดแล้ว", "reason": reason})
+
+    def _update_playback(self, room: dict, body: dict):
+        now_id = (room["now"] or {}).get("id")
+        sequenced = "revision" in body
+        control = sequenced and "playing" in body
+        revision = body.get("revision")
+        if sequenced:
+            if type(revision) is not int or revision < 0 or not body.get("id"):
+                raise ValueError("ข้อมูลการเล่นไม่ถูกต้อง")
+            if body["id"] != now_id:
+                return  # A seek, pause, or end report arrived after the room moved on.
+            current_revision = room["playback_revision"]
+            if control and revision <= current_revision:
+                return  # Late or repeated command.
+            if not control and revision != current_revision:
+                return  # Position sample from before a command, or before it arrived.
+
+        snapshot = (room["playing"], room["fullscreen"], room.get("dur"), room.get("last_skip"), now_id)
+        seek_jump = False
+        if "pos" in body:
+            incoming = max(0.0, float(body.get("pos") or 0))
+            expected = float(room.get("pos") or 0) + (
+                (time.time() - float(room.get("at") or 0)) if room.get("playing") else 0.0
+            )
+            seek_jump = abs(incoming - expected) > 2.5
+            room["pos"] = incoming
+            room["at"] = time.time()
+        if body.get("dur"):
+            room["dur"] = float(body["dur"])
+        if "fullscreen" in body:
+            room["fullscreen"] = bool(body["fullscreen"])
+        if "playing" in body:
+            playing = bool(body["playing"])
+            # Older Host clients report transient pauses while the next video loads.
+            guard = (
+                not control
+                and not playing
+                and time.time() < float(room.get("play_guard_until") or 0)
+                and float(body.get("pos") or 0) < 3
+            )
+            if not guard:
+                room["playing"] = playing
+            if control:
+                room["playback_revision"] = revision
+        if body.get("error") and room["now"]:
+            room["last_skip"] = {"at": time.time()}
+        if body.get("ended") and room["now"]:
+            advance(room)
+        current = (
+            room["playing"],
+            room["fullscreen"],
+            room.get("dur"),
+            room.get("last_skip"),
+            (room["now"] or {}).get("id"),
+        )
+        if control or seek_jump or current != snapshot:
+            bump(room)
+        else:
+            schedule_save()
 
     def _static(self, filename: str):
         file_path = PUBLIC_DIR / filename
@@ -1076,7 +1107,14 @@ class Handler(BaseHTTPRequestHandler):
                     room["seen"][viewer] = time.time()
                 if is_host:
                     room["host_seen"] = time.time()
-                closed = room["closed"]
+                payload = None
+                with cond:
+                    if not room["closed"] and room["seq"] == last_seq:
+                        cond.wait(timeout=15)
+                    closed = room["closed"]
+                    if not closed and room["seq"] != last_seq:
+                        last_seq = room["seq"]
+                        payload = json.dumps(public_state(room, viewer))
                 if closed:
                     self.wfile.write(
                         b"event: closed\ndata: "
@@ -1085,13 +1123,6 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     self.wfile.flush()
                     return
-                payload = None
-                with cond:
-                    if room["seq"] == last_seq:
-                        cond.wait(timeout=15)
-                    if room["seq"] != last_seq:
-                        last_seq = room["seq"]
-                        payload = json.dumps(public_state(room, viewer))
                 if payload:
                     self.wfile.write(b"event: state\ndata: " + payload.encode("utf-8") + b"\n\n")
                 else:

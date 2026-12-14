@@ -143,6 +143,7 @@
     "รหัสห้องไม่ถูกต้อง": "Wrong room password",
     "ห้องนี้มีจอใหญ่อยู่แล้ว": "This room already has a big screen",
     "ห้องนี้มีจอใหญ่อยู่แล้ว จะให้เครื่องนี้ยึดจอแทนไหม?": "This room already has a big screen — take it over with this device?",
+    "ยึดจอใหญ่ของห้องนี้แทน": "Take over this room's big screen",
     "ใส่ชื่อห้องก่อน": "Enter a room name first",
     "ใส่รหัสห้องก่อน (ถ้าเป็นห้องใหม่ ตั้งเองได้เลย)": "Enter the room password first (for a new room, pick your own)",
     "ยึดห้องไม่สำเร็จ": "Could not claim the room",
