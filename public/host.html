@@ -26,6 +26,7 @@
   <symbol id="i-list" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9.5h8"/><path d="M8 14.5h8"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M7 7l1 12h8l1-12"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-limit" viewBox="0 0 24 24"><path d="M4 7h4m4 0h8M4 17h10m4 0h2"/><circle cx="10" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 4v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/></symbol>
 </defs></svg>
@@ -40,7 +41,7 @@
     <button class="btn danger hidden" id="takeBtn">ยึดจอใหญ่ของห้องนี้แทน</button>
     <div class="err" id="gateErr"></div>
     <a class="btn small ghost ghostlink" href="/"><svg class="ic"><use href="#i-home"></use></svg>กลับหน้าแรก</a>
-    <div class="muted" style="font-size:12px;margin-top:12px">สามารถเพิ่มเพลงได้ที่ <span id="gateUrl">…</span> โดยไม่ต้องใช้รหัส</div>
+    <div class="muted" style="font-size:12px;margin-top:12px"><span>ลิงก์สำหรับผู้ฟัง:</span> <span id="gateUrl">…</span></div>
   </form>
 </div>
 
@@ -50,8 +51,9 @@
       <div id="player"></div>
       <div id="idle">
         <div class="brand">Water<b>Music</b></div>
-        <img class="qr idleqr" id="qrBig" alt="QR สำหรับสแกนเพิ่มเพลง">
+        <img class="qr idleqr" id="qrBig" alt="QR สำหรับสแกนเพิ่มเพลง" hidden>
         <div class="joinurl">ชื่อห้อง: <span id="keyBig"></span></div>
+        <div class="join-pin" id="pinBig" hidden><span>รหัสเข้าห้อง</span> <strong></strong></div>
       </div>
       <div id="banner" class="hidden">
         <div class="t" id="bT"></div>
@@ -68,6 +70,7 @@
       <button class="btn small ghost" id="cVolUp"><svg class="ic"><use href="#i-vol-up"></use></svg>เพิ่มเสียง</button>
       <button class="btn small ghost" id="cFull"><svg class="ic"><use href="#i-expand"></use></svg><span id="cFullLabel">เต็มจอ</span></button>
       <button class="btn small ghost" id="cAccept"><svg class="ic"><use href="#i-lock"></use></svg><span id="cAcceptLabel">หยุดรับเพลง</span></button>
+      <button class="btn small ghost" id="cSongLimit" type="button" aria-haspopup="dialog"><svg class="ic" aria-hidden="true"><use href="#i-limit"></use></svg>จำกัดเพลงต่อคน</button>
       <button class="btn small danger" id="cClear"><svg class="ic"><use href="#i-trash"></use></svg>ล้างคิว</button>
       <button class="btn small danger" id="cClose"><svg class="ic"><use href="#i-power"></use></svg>ปิดห้อง</button>
       <div class="bar"><i id="prog"></i></div>
@@ -77,10 +80,11 @@
 
   <aside class="side-col" id="sideCol">
     <div class="panel join-card">
-      <img class="qr joinqr" id="qrSmall" alt="QR สำหรับสแกนเพิ่มเพลง">
+      <img class="qr joinqr" id="qrSmall" alt="QR สำหรับสแกนเพิ่มเพลง" hidden>
       <div class="info">
         <h3>สแกนเพื่อเพิ่มเพลง</h3>
         <div class="key" id="keySmall"></div>
+        <div class="join-pin" id="pinSmall" hidden><span>รหัสเข้าห้อง</span> <strong></strong></div>
         <div class="muted" id="urlSmall"></div>
         <div class="muted" id="guestCount">ออนไลน์</div>
       </div>
@@ -101,6 +105,7 @@
   </div>
 </div>
 <script src="/i18n.js"></script>
+<script src="/song-limit.js"></script>
   <script src="/host.js"></script>
 </body>
 </html>

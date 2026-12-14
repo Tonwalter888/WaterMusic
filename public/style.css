@@ -159,6 +159,7 @@ img { border-radius: 12px; }
 }
 #landing h1 { font-size: clamp(46px, 12vw, 92px); margin: 0 0 6px; letter-spacing: -0.02em; }
 #landing p { margin: 0 0 26px; font-size: 17px; }
+#landing .room-title { font-size: 19px; font-weight: 700; overflow-wrap: anywhere; }
 .keyform {
   display: flex; gap: 8px; max-width: 380px; margin: 0 auto;
 }
@@ -167,6 +168,30 @@ img { border-radius: 12px; }
   border-radius: 999px; padding: 13px 19px; outline: none; font-size: 18px;
 }
 .keyform input:focus { border-color: var(--accent); }
+.room-form, .room-form label { display: grid; gap: 8px; text-align: left; }
+.access-form { max-width: 320px; margin: 0 auto; }
+.room-form input {
+  width: 100%; min-width: 0; padding: 10px 14px; border-radius: 12px;
+  background: var(--bg); border: 1px solid var(--line); outline: none;
+}
+.room-form input:focus { border-color: var(--accent); }
+.form-error { color: var(--danger); font-size: 13px; }
+.form-error:empty { display: none; }
+
+.song-limit-dialog {
+  width: min(400px, calc(100% - 32px));
+  padding: 22px; color: var(--text); background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 24px 60px rgba(2, 8, 28, 0.65);
+}
+.song-limit-dialog::backdrop { background: rgba(2, 8, 28, 0.72); }
+.song-limit-dialog h2 {
+  display: flex; align-items: center; gap: 9px;
+  margin: 0 0 16px; font-size: 19px;
+}
+.song-limit-dialog h2 .ic { color: var(--accent-2); }
+.song-limit-dialog p { margin: 0; font-size: 13px; line-height: 1.5; }
+.song-limit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
 .corner {
   position: fixed; bottom: 12px; z-index: 30;
@@ -348,6 +373,7 @@ body:not(.immersive) .stage-wrap:not(.solo) .stage { aspect-ratio: 16 / 9; }
   height: auto; aspect-ratio: 1; object-fit: contain;
   box-shadow: 0 22px 60px rgba(34, 211, 238, 0.35);
 }
+.qr[hidden] { display: none; }
 .qr.idleqr {
   width: min(320px, 60%, 24vh);
   width: min(320px, 60%, 52cqh);
@@ -361,6 +387,8 @@ body:not(.immersive) .stage-wrap:not(.solo) .stage { aspect-ratio: 16 / 9; }
   font-size: clamp(13px, 2vmin, 22px); font-weight: 700;
   color: var(--accent-2); letter-spacing: 0.4px; overflow-wrap: anywhere;
 }
+.join-pin { font-size: clamp(14px, 2vmin, 22px); color: var(--muted); }
+.join-pin strong { color: var(--text); font-size: 1.45em; font-variant-numeric: tabular-nums; letter-spacing: 0.12em; }
 
 #banner {
   position: absolute; left: 0; right: 0; top: 0; z-index: 5;
@@ -548,7 +576,7 @@ h2.sec { font-size: clamp(11px, 0.55vw + 8px, 15px); }
 .song .sub { font-size: clamp(11px, 0.5vw + 9px, 14px); }
 
 
-/* ---- ปุ่มเปลี่ยนภาษา: ลูกโลก + TH/EN + ตัว v/^ (พื้น dropdown ใหญ่) ---- */
+/* ---- ปุ่มเปลี่ยนภาษา: ลูกโลก + ตัวเลือกภาษาพร้อมธง ---- */
 .langsw { position: fixed; top: 12px; right: 12px; z-index: 80; }
 .langbtn {
   display: inline-flex; align-items: center; gap: 6px;
@@ -570,12 +598,17 @@ h2.sec { font-size: clamp(11px, 0.55vw + 8px, 15px); }
   display: flex; flex-direction: column; gap: 10px;
 }
 .langmenu button {
+  display: flex; align-items: center; gap: 9px;
   background: var(--panel-2); border: 1px solid var(--line);
   color: var(--text); font-size: 16px; font-weight: 600;
   padding: 14px 18px; border-radius: 12px; text-align: left;
 }
+.langmenu button > .ic { flex: none; margin: 0; }
+.langmenu button > .lang-check { margin-left: auto; visibility: hidden; }
+.langmenu button[aria-pressed="true"] .lang-check { visibility: visible; }
+.lang-flag { flex: none; border-radius: 3px; overflow: hidden; }
 .langmenu button:hover { background: rgba(56, 189, 248, 0.25); }
-.langmenu button.on { border-color: var(--accent-2); color: var(--accent-2); }
+.langmenu button.on, .langmenu button[aria-pressed="true"] { border-color: var(--accent-2); color: var(--accent-2); }
 @media (max-width: 640px) {
   .langsw { top: 10px; right: 10px; }
   .langmenu { min-width: 180px; }
@@ -586,18 +619,13 @@ html[lang="en"] .guide summary::after { content: 'show'; }
 html[lang="en"] .guide[open] summary::after { content: 'hide'; }
 
 
-/* ปุ่มออกห้อง: แดง มีแค่ไอคอน */
-.leavebtn {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 42px; height: 42px; padding: 0;
-  border-radius: 999px; flex: none;
-  background: #e5484d; color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  transition: background 0.15s ease, transform 0.12s ease;
-}
-.leavebtn:hover { background: #ff6166; }
-.leavebtn:active { transform: scale(0.94); }
-.leavebtn .ic { width: 19px; height: 19px; margin: 0; }
+/* ตัวเลือกผู้ฟัง ข้างชื่อห้อง */
+#roomActions { flex: none; }
+#roomOptions { min-width: 200px; }
+.room-options-btn { justify-content: center; width: 42px; padding: 0; }
+.room-options-btn .ic { width: 20px; height: 20px; }
+.room-submenu { display: grid; gap: 8px; padding-left: 8px; }
+#btnLeaveRoom { color: var(--danger); }
 
 /* ปุ่มภาษาแบบฝังในหัวหน้า (ไม่ลอยทับใคร) */
 .langsw.inline { position: relative; top: auto; right: auto; z-index: 40; }

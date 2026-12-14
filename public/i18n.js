@@ -20,6 +20,16 @@
     "สร้างห้อง": "Create room",
     "จอใหญ่": "Big screen",
     "ออกห้อง": "Leave room",
+    "ออกจากห้อง": "Leave room",
+    "ตัวเลือกห้อง": "Room options",
+    "เปลี่ยนภาษา": "Change language",
+    "เปลี่ยนชื่อเล่น": "Change nickname",
+    "ชื่อเล่น": "Nickname",
+    "บันทึก": "Save",
+    "ยกเลิก": "Cancel",
+    "บันทึกชื่อเล่นแล้ว": "Nickname saved",
+    "รหัสเข้าห้อง": "Join PIN",
+    "เพิ่มโดย:": "Added by:",
     "ผู้ดูแล": "Admin",
     "ออกจากผู้ดูแล": "Exit admin",
     "ควบคุมจอใหญ่": "Control big screen",
@@ -38,6 +48,9 @@
     "ปิดห้อง": "Close room",
     "หยุดรับเพลง": "Stop accepting songs",
     "เปิดรับเพลง": "Resume accepting songs",
+    "จำกัดเพลงต่อคน": "Song limit per listener",
+    "จำนวนเพลงที่รอได้ต่อคน": "Maximum waiting songs per listener",
+    "0 = ไม่จำกัดต่อคน ไม่นับเพลงที่กำลังเล่น": "0 = unlimited per listener The current song does not count",
     "ขึ้น": "Up",
     "ลง": "Down",
     "ลบ": "Delete",
@@ -89,6 +102,7 @@
     "เปิดห้อง": "Open room",
     "เปิดห้องใหม่": "Open a new room",
     "สามารถเพิ่มเพลงได้ที่": "Add songs at",
+    "ลิงก์สำหรับผู้ฟัง:": "Guest link:",
     "โดยไม่ต้องใช้รหัส": "no password needed",
     "สแกนเพื่อเพิ่มเพลง": "Scan to add songs",
     "ชื่อห้อง:": "Room:",
@@ -132,6 +146,7 @@
     "ความดัง": "Volume",
     "กด Esc หรือ F11 เพื่อออกจากเต็มจอ": "Press Esc or F11 to exit fullscreen",
     "โหลดตัวเล่น YouTube ไม่สำเร็จ": "Failed to load the YouTube player",
+    "โหลดรหัสเข้าห้องไม่สำเร็จ": "Could not load the join PIN or QR code",
     "ใช้ตัวเล่นแบบง่าย ควบคุมด้วยปุ่มของ YouTube เอง": "Basic player mode — use YouTube's own controls",
     "เคล็ดลับ: ใช้ HTTPS เพื่อให้เล่นอัตโนมัติลื่น ๆ": "Tip: use HTTPS for smooth autoplay",
 
@@ -141,6 +156,12 @@
     "ตกลง": "OK",
     "ออกจากโหมดผู้ดูแลแล้ว": "Exited admin mode",
     "รหัสห้องไม่ถูกต้อง": "Wrong room password",
+    "กรุณาเข้าห้องก่อน": "Join the room first",
+    "กรุณาส่งข้อมูลแบบ JSON": "Send the request as JSON",
+    "รหัสเข้าห้องไม่ถูกต้อง": "Incorrect join PIN",
+    "คำเชิญไม่ถูกต้องหรือหมดอายุแล้ว": "This invitation is invalid or has expired",
+    "ใส่ชื่อเล่น 1–24 ตัวอักษร": "Enter a nickname of 1–24 characters",
+    "เบราว์เซอร์ไม่สามารถจดจำการเข้าห้องได้": "The browser could not save your room session",
     "ห้องนี้มีจอใหญ่อยู่แล้ว": "This room already has a big screen",
     "ห้องนี้มีจอใหญ่อยู่แล้ว จะให้เครื่องนี้ยึดจอแทนไหม?": "This room already has a big screen — take it over with this device?",
     "ยึดจอใหญ่ของห้องนี้แทน": "Take over this room's big screen",
@@ -152,6 +173,8 @@
       "Room name: 1–40 characters, no URL-breaking characters like / ? # % & = + : ; \" < > | and not dots only",
     "ต้องตั้งรหัสผ่าน": "You must set a password",
     "คิวเต็มแล้ว": "Queue is full",
+    "คุณมีเพลงรอในคิวถึงลิมิตแล้ว": "You've reached your limit for songs waiting in the queue",
+    "ใส่จำนวนเต็มตั้งแต่ 0 ขึ้นไป": "Enter a whole number of 0 or more",
     "ไม่รู้จักลิงก์ YouTube นี้": "Unrecognized YouTube link",
     "ไม่มีเพลงให้เพิ่ม": "Nothing to add",
     "เฉพาะจอใหญ่หรือผู้ดูแลเท่านั้น": "Big screen or admin only",
@@ -177,7 +200,7 @@
     while (walker.nextNode()) nodes.push(walker.currentNode);
     for (const n of nodes) {
       const parent = n.parentElement;
-      if (!parent) continue;
+      if (!parent || parent.closest('[translate="no"]')) continue;
       const tag = parent.tagName;
       if (tag === "SCRIPT" || tag === "STYLE") continue;
       const val = n.nodeValue;
@@ -204,47 +227,76 @@
     }
   }
 
-  // ---- ปุ่มเปลี่ยนภาษา: ลูกโลก + ภาษาปัจจุบัน + ตัว v/^ ----
+  function setLanguage(lang) {
+    if (lang !== "th" && lang !== "en") return;
+    try { localStorage.setItem(LS_KEY, lang); } catch (_) {}
+    location.reload();
+  }
+
+  // Public-domain flags from Wikimedia Commons:
+  // https://commons.wikimedia.org/wiki/File:Flag_of_Thailand.svg
+  // https://commons.wikimedia.org/wiki/File:Flag_of_the_United_Kingdom_(3-5).svg
+  const flagSymbols = `
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+      <defs>
+        <symbol id="i-flag-th" viewBox="0 0 9 6">
+          <rect width="9" height="6" fill="#A51931"/>
+          <rect y="1" width="9" height="4" fill="#F4F5F8"/>
+          <rect y="2" width="9" height="2" fill="#2D2A4A"/>
+        </symbol>
+        <clipPath id="i-flag-en-diagonals">
+          <path d="M25 15H50V30Z M25 15V30H0Z M25 15H0V0Z M25 15V0H50Z"/>
+        </clipPath>
+        <symbol id="i-flag-en" viewBox="0 0 50 30">
+          <rect width="50" height="30" fill="#012169"/>
+          <path d="M0 0L50 30M50 0L0 30" stroke="#FFF" stroke-width="6"/>
+          <path d="M0 0L50 30M50 0L0 30" clip-path="url(#i-flag-en-diagonals)" stroke="#C8102E" stroke-width="4"/>
+          <path d="M-1 11h22v-12h8v12h22v8h-22v12h-8v-12h-22z" fill="#C8102E" stroke="#FFF" stroke-width="2"/>
+        </symbol>
+      </defs>
+    </svg>`;
+
+  // ---- ปุ่มเปลี่ยนภาษามุมขวาบน ----
   function injectSwitcher() {
     if (document.getElementById("langSw")) return;
     const wrap = document.createElement("div");
     wrap.className = "langsw";
     wrap.id = "langSw";
+    const languageOption = (code, name) => `
+      <button type="button" data-lang="${code}" aria-pressed="${LANG === code}">
+        <svg class="lang-flag" width="24" height="16" aria-hidden="true"><use href="#i-flag-${code}"></use></svg><span lang="${code}">${name}</span>
+        <svg class="ic lang-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l4 4L19 6"/></svg>
+      </button>`;
     wrap.innerHTML =
-      '<button class="langbtn" type="button" id="langBtn">' +
-      '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.3 2.4 3.5 5.3 3.5 8.5S14.3 18.1 12 20.5c-2.3-2.4-3.5-5.3-3.5-8.5S9.7 5.9 12 3.5z"/></svg>' +
-      '<svg class="ic chev" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></svg>' +
+      '<button class="langbtn" type="button" id="langBtn" aria-expanded="false" aria-controls="langMenu">' +
+      '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.5" ry="8.5"/><path d="M3.5 12h17"/></svg>' +
+      '<svg class="ic chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>' +
       "</button>" +
       '<div class="langmenu hidden" id="langMenu">' +
-      '<button type="button" data-lang="th">ไทย' + (LANG === "th" ? " ✓" : "") + "</button>" +
-      '<button type="button" data-lang="en">English' + (LANG === "en" ? " ✓" : "") + "</button>" +
+      languageOption("th", "ไทย") +
+      languageOption("en", "English") +
       "</div>";
-    // ถ้ามี slot ในหัวหน้า (หน้าคิวเพลง) ให้ฝังในแถว, ไม่งั้นลอยมุมขวาบนตามปกติ
-    const slot = document.getElementById("langSlot");
-    if (slot) {
-      wrap.classList.add("inline");
-      slot.appendChild(wrap);
-    } else {
-      document.body.appendChild(wrap);
-    }
+    // หน้าผู้ฟังมีตัวเลือกภาษาในเมนูห้องอยู่แล้ว ให้ปุ่มนี้แสดงเฉพาะตอนอยู่หน้าเข้าห้อง
+    (document.getElementById("langSlot") || document.body).appendChild(wrap);
 
     const menu = document.getElementById("langMenu");
     const btn = document.getElementById("langBtn");
+    btn.setAttribute("aria-label", t("เปลี่ยนภาษา"));
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const open = menu.classList.toggle("hidden") === false;
       wrap.classList.toggle("open", open); // หมุนตัว v -> ^
+      btn.setAttribute("aria-expanded", String(open));
     });
     menu.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-lang]");
-      if (!b) return;
-      try { localStorage.setItem(LS_KEY, b.dataset.lang); } catch (_) {}
-      location.reload();
+      if (b) setLanguage(b.dataset.lang);
     });
     document.addEventListener("click", (e) => {
       if (!wrap.contains(e.target)) {
         menu.classList.add("hidden");
         wrap.classList.remove("open");
+        btn.setAttribute("aria-expanded", "false");
       }
     });
   }
@@ -252,6 +304,7 @@
   document.documentElement.lang = LANG === "en" ? "en" : "th";
 
   function start() {
+    document.body.insertAdjacentHTML("afterbegin", flagSymbols);
     injectSwitcher();
     translatePage();
   }
@@ -262,6 +315,7 @@
   }
 
   window.WMLang = LANG;
+  window.setWMLang = setLanguage;
   window.t = t;
   window.translatePage = translatePage;
 })();

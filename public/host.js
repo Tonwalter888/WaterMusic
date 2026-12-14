@@ -241,7 +241,7 @@
       }
       checkHostSession();
     };
-    fetch("/wm/room?room=" + encodeURIComponent(ROOM))
+    fetch("/wm/room?room=" + encodeURIComponent(ROOM), { headers: { Authorization: "Bearer " + token } })
       .then(async (r) => {
         const s = await r.json().catch(() => null);
         if (closed || es !== source) return;
@@ -263,6 +263,8 @@
     // ไม่ใช่ทางตัน: โชว์ฟอร์มอีกครั้งพร้อมปุ่ม "เปิดห้องใหม่" ได้ทันที
     closed = true;
     started = false;
+    closeSongLimitDialog();
+    releaseScreenWakeLock();
     clearTimeout(reconnectTimer);
     if (es) { try { es.close(); } catch (_) {} }
     es = null;
@@ -291,6 +293,10 @@
       const el = $(sel);
       if (el) { el.removeAttribute("src"); el.hidden = true; }
     });
+    for (const id of ["#pinBig", "#pinSmall"]) {
+      $(id).hidden = true;
+      $(id + " strong").textContent = "";
+    }
     ["#urlBig", "#urlSmall", "#keyBig", "#keySmall", "#guestCount"].forEach((sel) => {
       const el = $(sel);
       if (el) el.textContent = "";
@@ -333,7 +339,9 @@
       ${num !== undefined && num !== "" ? `<div class="num">${num}</div>` : ""}
       <img src="${esc(it.thumb)}" alt="" loading="lazy">
       <div class="meta"><div class="title">${esc(it.title)}</div>
-        <div class="sub">${esc(it.author)}${it.duration != null ? '<span class="sep"></span>' + fmt(it.duration) : ""}</div></div>
+        <div class="sub">${esc(it.author)}${it.duration != null ? '<span class="sep"></span>' + fmt(it.duration) : ""}</div>
+        ${it.nickname ? `<div class="sub by">${window.t("เพิ่มโดย:")} <bdi translate="no">${esc(it.nickname)}</bdi></div>` : ""}
+      </div>
       ${extra || ""}</div>`;
   }
 
@@ -1038,6 +1046,11 @@
       toast(on ? "เปิดรับเพลงแล้ว" : "หยุดรับเพลงแล้ว", "ok");
     } catch (_) {}
   };
+  const closeSongLimitDialog = window.bindSongLimitDialog(
+    $("#cSongLimit"),
+    () => S,
+    (limit) => post("/wm/host/song-limit", { limit }, true)
+  );
   $("#cClear").onclick = async () => {
     if (!S || !S.queue.length) return;
     if (!confirm(window.t("ล้างคิวทั้งหมดใช่ไหม?"))) return;
@@ -1065,17 +1078,66 @@
     } catch (_) {}
   });
 
+  // เปิดจอค้างอัตโนมัติขณะที่จอใหญ่ของห้องอยู่เบื้องหน้า
+  let screenWakeLockRequest = null;
+
+  function requestScreenWakeLock() {
+    if (!started || document.visibilityState !== "visible" || screenWakeLockRequest || !navigator.wakeLock) return;
+    const request = navigator.wakeLock.request("screen");
+    screenWakeLockRequest = request;
+    const clearRequest = () => {
+      if (screenWakeLockRequest === request) screenWakeLockRequest = null;
+    };
+    request.then((lock) => {
+      if (lock.released) clearRequest();
+      else lock.addEventListener("release", clearRequest, { once: true });
+    }).catch(clearRequest);
+  }
+
+  function releaseScreenWakeLock() {
+    const request = screenWakeLockRequest;
+    if (!request) return;
+    screenWakeLockRequest = null;
+    request.then((lock) => lock.release()).catch(() => {});
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") requestScreenWakeLock();
+    else releaseScreenWakeLock();
+  });
+  window.addEventListener("pageshow", requestScreenWakeLock);
+  window.addEventListener("pagehide", releaseScreenWakeLock);
+
   // ---------------------------------------------------------------- //
   // เริ่มทำงาน
   // ---------------------------------------------------------------- //
+  async function loadGuestInvite(sessionToken, retry = true) {
+    if (closed || token !== sessionToken) return;
+    try {
+      const { pin, qr } = await post("/wm/host/invite", {}, true);
+      if (closed || token !== sessionToken) return;
+      if (!pin || !qr) throw new Error();
+      for (const size of ["Big", "Small"]) {
+        const image = $("#qr" + size);
+        image.src = "data:image/svg+xml;base64," + qr;
+        image.hidden = false;
+        $("#pin" + size + " strong").textContent = pin;
+        $("#pin" + size).hidden = false;
+      }
+    } catch (_) {
+      if (closed || token !== sessionToken) return;
+      if (retry) setTimeout(() => loadGuestInvite(sessionToken, false), 1500);
+      else toast("โหลดรหัสเข้าห้องไม่สำเร็จ", "err");
+    }
+  }
+
   function start() {
     started = true;
     closed = false;
+    requestScreenWakeLock();
     loadYTApi();
     const url = joinUrl();
-    const qr = "/wm/qr.svg?data=" + encodeURIComponent(url);
-    $("#qrBig").src = qr;
-    $("#qrSmall").src = qr;
+    loadGuestInvite(token);
     const ub = $("#urlBig");
     if (ub) ub.textContent = url;
     const us = $("#urlSmall");

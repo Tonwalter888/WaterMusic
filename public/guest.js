@@ -6,19 +6,20 @@
     set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
   };
 
-  const clientId = store.get("wm.clientId") ||
-    (() => {
-      const id = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now());
-      store.set("wm.clientId", id);
-      return id;
-    })();
-
   const segs = location.pathname.split("/").filter(Boolean);
   const roomIdx = segs.indexOf("r");
   const ROOM = decodeURIComponent(roomIdx >= 0 && segs[roomIdx + 1] ? segs[roomIdx + 1] : "");
+  let invite = new URLSearchParams(location.hash.slice(1)).get("invite") || "";
+  let nickname = "";
   let S = null;
   let adminToken = store.get("wm.admin." + ROOM) || "";
-  let closed = false;
+  let closed = false, leaving = false;
+
+  function clearInvite() {
+    if (!invite) return;
+    invite = "";
+    history.replaceState(null, "", location.pathname + location.search);
+  }
 
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -75,12 +76,16 @@
     }
     if (!r.ok) {
       const msg = j.error || "เกิดข้อผิดพลาด";
-      if ((r.status === 401 || (r.status === 403 && msg.includes("เฉพาะ"))) && adminToken) {
+      if (j.code === "join_required") {
+        showAccess(msg);
+      } else if ((r.status === 401 || (r.status === 403 && msg.includes("เฉพาะ"))) && adminToken) {
         // สิทธิ์หมดอายุ (host เปลี่ยนรหัส/เปิดห้องใหม่) — เครื่องนี้เคยคุม จึงแจ้งเฉพาะที่นี่
         setAdmin("");
         toast("สิทธิ์ผู้ดูแลหมดอายุ", "err");
       }
-      throw new Error(msg);
+      const error = new Error(msg);
+      error.code = j.code;
+      throw error;
     }
     return j;
   }
@@ -97,8 +102,8 @@
         toast("ห้องปิดรับเพลงชั่วคราว", "err");
         return;
       }
+      await api("/wm/add", Object.assign({ room: ROOM, token: adminToken }, payload));
       toast("เพิ่มเพลงแล้ว", "ok");
-      await api("/wm/add", Object.assign({ room: ROOM, clientId, token: adminToken }, payload));
       $("#q").value = "";
       $("#results").innerHTML = "";
     } catch (e) {
@@ -156,7 +161,9 @@
       ${num !== undefined && num !== "" ? `<div class="num">${num}</div>` : ""}
       <img src="${esc(it.thumb)}" alt="" loading="lazy">
       <div class="meta"><div class="title">${esc(it.title)}</div>
-        <div class="sub">${it.mine ? '<span class="by">ของคุณ</span><span class="sep"></span>' : ""}${esc(it.author)}${it.duration != null ? '<span class="sep"></span>' + fmt(it.duration) : ""}</div></div>
+        <div class="sub">${it.mine ? '<span class="by">ของคุณ</span><span class="sep"></span>' : ""}${esc(it.author)}${it.duration != null ? '<span class="sep"></span>' + fmt(it.duration) : ""}</div>
+        ${it.nickname ? `<div class="sub by">${window.t("เพิ่มโดย:")} <bdi translate="no">${esc(it.nickname)}</bdi></div>` : ""}
+      </div>
       ${extra || ""}</div>`;
   }
 
@@ -305,12 +312,12 @@
         const row = rm.closest(".song");
         if (row) row.style.opacity = "0.35";
         toast("ลบออกจากคิวแล้ว", "ok");
-        await api("/wm/remove", { room: ROOM, clientId, token: adminToken, id: rm.dataset.remove }).catch(() => {
+        await api("/wm/remove", { room: ROOM, token: adminToken, id: rm.dataset.remove }).catch(() => {
           if (row) row.style.opacity = "";
         });
       }
       if (sk) {
-        await api("/wm/skip", { room: ROOM, clientId, token: adminToken, id: sk.dataset.skip });
+        await api("/wm/skip", { room: ROOM, token: adminToken, id: sk.dataset.skip });
         toast("ข้ามแล้ว", "ok");
       }
     } catch (err) {
@@ -329,6 +336,24 @@
   // ---------------------------------------------------------------- //
   // ปุ่มชื่อห้อง: เป็นปุ่ม (มี v/^ + กดเปิด) เฉพาะตอนชื่อยาวจนต้องตัด "..."
   const roomSw = $("#roomSw");
+  const roomActions = $("#roomActions");
+  const optionsBtn = $("#roomOptionsBtn");
+  const roomOptions = $("#roomOptions");
+  const nicknameForm = $("#nicknameForm");
+
+  function showOptionPanel(panel) {
+    $("#roomLanguages").classList.toggle("hidden", panel !== "language");
+    nicknameForm.classList.toggle("hidden", panel !== "nickname");
+    $("#changeLanguage").setAttribute("aria-expanded", String(panel === "language"));
+    $("#changeNickname").setAttribute("aria-expanded", String(panel === "nickname"));
+  }
+
+  function showRoomOptions(open) {
+    roomOptions.classList.toggle("hidden", !open);
+    optionsBtn.setAttribute("aria-expanded", String(open));
+    if (!open) showOptionPanel("");
+  }
+
   function updateRoomBtn() {
     const lbl = $("#roomNameLbl");
     const btn = $("#roomBtn");
@@ -342,6 +367,7 @@
   }
   $("#roomBtn").addEventListener("click", (e) => {
     e.stopPropagation();
+    showRoomOptions(false);
     const btn = $("#roomBtn");
     if (btn.classList.contains("plain")) return;   // ชื่อโชว์ครบ = ไม่ใช่ปุ่ม กดไม่ทำอะไร
     const menu = $("#roomMenu");
@@ -354,16 +380,84 @@
       $("#roomMenu").classList.add("hidden");
       roomSw.classList.remove("open");
     }
+    if (!roomActions.contains(e.target)) showRoomOptions(false);
   });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !roomOptions.classList.contains("hidden")) {
+      showRoomOptions(false);
+      optionsBtn.focus();
+    }
+  });
+  optionsBtn.setAttribute("aria-label", window.t("ตัวเลือกห้อง"));
+  optionsBtn.onclick = () => showRoomOptions(roomOptions.classList.contains("hidden"));
+  $("#changeLanguage").onclick = () => {
+    showOptionPanel($("#roomLanguages").classList.contains("hidden") ? "language" : "");
+  };
+  $("#roomLanguages").querySelectorAll("[data-room-lang]").forEach((button) => {
+    const selected = button.dataset.roomLang === window.WMLang;
+    button.setAttribute("aria-pressed", String(selected));
+    if (selected) button.classList.add("on");
+    button.onclick = () => window.setWMLang(button.dataset.roomLang);
+  });
+  $("#changeNickname").onclick = () => {
+    const open = nicknameForm.classList.contains("hidden");
+    showOptionPanel(open ? "nickname" : "");
+    if (open) {
+      $("#nicknameError").textContent = "";
+      $("#newNickname").value = nickname;
+      $("#newNickname").focus();
+    }
+  };
+  nicknameForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const submit = $("#saveNickname");
+    if (submit.disabled) return;
+    submit.disabled = true;
+    $("#nicknameError").textContent = "";
+    try {
+      const changed = await api("/wm/guest/nickname", { room: ROOM, nickname: $("#newNickname").value.trim() });
+      nickname = changed.nickname;
+      showRoomOptions(false);
+      optionsBtn.focus();
+      toast("บันทึกชื่อเล่นแล้ว", "ok");
+    } catch (err) {
+      $("#nicknameError").textContent = window.t(err.message);
+    } finally {
+      submit.disabled = false;
+    }
+  };
+
+  $("#btnLeaveRoom").onclick = async () => {
+    if (leaving) return;
+    leaving = true;
+    $("#btnLeaveRoom").disabled = true;
+    try {
+      await api("/wm/guest/leave", { room: ROOM });
+      stopRoomStream();
+      location.href = "/";
+    } catch (err) {
+      toast(err.message, "err");
+      if (!closed && nickname && !es) connect();
+    } finally {
+      leaving = false;
+      $("#btnLeaveRoom").disabled = false;
+    }
+  };
 
   $("#hostBtn").onclick = () => window.open("/host/" + encodeURIComponent(ROOM), "_blank");
-  $("#btnLeaveRoom").onclick = () => { location.href = "/"; };
+
+  const closeSongLimitDialog = window.bindSongLimitDialog(
+    $("#adminSongLimit"),
+    () => adminToken ? S : null,
+    (limit) => api("/wm/host/song-limit", { room: ROOM, token: adminToken, limit })
+  );
 
   function setAdmin(token) {
     const wasAdmin = !!adminToken;
     adminToken = token || "";
     store.set("wm.admin." + ROOM, adminToken);
     if (wasAdmin && !adminToken) {
+      closeSongLimitDialog();
       // ออกจากโหมดผู้ดูแล: ล้างผลค้นหา/ช่องพิมพ์ แล้วให้กติกาคนฟัง (รวมล็อกคิว) ทำงานตามปกติ
       const res = $("#results");
       if (res) res.innerHTML = "";
@@ -374,8 +468,11 @@
     $("#adminBtn").classList.toggle("on", !!adminToken);
     render();
   }
+  function scrollToAdminBar() {
+    $("#adminBar").scrollIntoView({ behavior: "smooth", block: "center" });
+  }
   $("#adminBtn").onclick = () => {
-    if (adminToken) return $("#adminBar").scrollIntoView({ behavior: "smooth" });
+    if (adminToken) return scrollToAdminBar();
     const form = $("#adminForm");
     form.classList.toggle("hidden");
     if (!form.classList.contains("hidden")) $("#adminPw").focus();
@@ -389,6 +486,7 @@
       setAdmin(token);
       $("#adminForm").classList.add("hidden");
       $("#adminPw").value = "";
+      scrollToAdminBar();
       toast("เป็นผู้ดูแลห้องนี้แล้ว", "ok");
     } catch (err) {
       toast(err.message, "err");
@@ -412,34 +510,83 @@
     }
   });
 
-  // หน้าสำรอง (ชื่อห้องผิด / ห้องถูกปิด)
+  // หน้าเข้าห้องและหน้าสำรอง (ชื่อห้องผิด / ห้องถูกปิด)
   // ---------------------------------------------------------------- //
-  function showClosed(reason, entering = false) {
-    if (closed) return;
-    closed = true;
-    clearTimeout(reconnectTimer);
-    if (es) {
-      try { es.close(); } catch (_) {}
-      es = null;
-    }
+  function hideGuest() {
+    closeSongLimitDialog();
+    stopRoomStream();
     S = null;
+    nickname = "";
+    lastNowKey = null;
     for (const old of activeToasts) dismissToast(old);
-    setAdmin("");
+    showRoomOptions(false);
     $("#guest").classList.add("hidden");
     $("#adminBtn").classList.add("hidden");
     $("#adminForm").classList.add("hidden");
     $("#hostBtn").classList.add("hidden");
     $("#landing").classList.remove("hidden");
+  }
+
+  function showClosed(reason, entering = false) {
+    if (closed) return;
+    closed = true;
+    hideGuest();
+    clearInvite();
+    setAdmin("");
+    $("#accessForm").classList.add("hidden");
+    $("#joinForm").classList.remove("hidden");
     const roomName = entering ? `"${ROOM}"` : ROOM;
     let msg = entering ? "ถูกปิดแล้ว สร้างห้องใหม่ด้วยชื่อห้องเดิมได้เลย" : "ถูกปิดแล้ว";
     if (reason === "admin") msg = "ถูกผู้ดูแลปิดแล้ว";
     else if (reason === "timeout") msg = "ปิดแล้ว (จอใหญ่ไม่อยู่นานเกิน 5 นาที)";
-    $("#landingMsg").textContent = reason === "missing"
+    const landingMsg = $("#landingMsg");
+    landingMsg.classList.remove("room-title");
+    landingMsg.textContent = reason === "missing"
       ? `${window.t("ไม่มีห้อง")} "${ROOM}" ${window.t("ลองเช็กชื่อห้องอีกที")}`
       : `${window.t("ห้อง")} ${roomName} ${window.t(msg)}`;
     $("#joinKey").value = entering ? ROOM : "";
     document.title = "WaterMusic";
   }
+
+  function updatePinField() {
+    $("#pinField").classList.toggle("hidden", !!invite);
+    $("#joinPin").disabled = !!invite;
+  }
+
+  function showAccess(msg = "") {
+    if (closed) return;
+    hideGuest();
+    const landingMsg = $("#landingMsg");
+    landingMsg.classList.add("room-title");
+    landingMsg.textContent = `${window.t("ห้อง")} ${ROOM}`;
+    $("#joinForm").classList.add("hidden");
+    $("#accessForm").classList.remove("hidden");
+    $("#accessError").textContent = window.t(msg);
+    updatePinField();
+    $("#joinNickname").focus();
+  }
+
+  $("#accessForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const submit = $("#accessBtn");
+    if (submit.disabled) return;
+    submit.disabled = true;
+    $("#accessError").textContent = "";
+    try {
+      const credential = invite ? { invite } : { pin: $("#joinPin").value.trim() };
+      await api("/wm/guest/join", { room: ROOM, nickname: $("#joinNickname").value.trim(), ...credential });
+      await enterRoom(true);
+    } catch (err) {
+      if (err.code === "invalid_invite") {
+        clearInvite();
+        updatePinField();
+        $("#joinPin").focus();
+      }
+      $("#accessError").textContent = window.t(err.message);
+    } finally {
+      submit.disabled = false;
+    }
+  };
 
   $("#joinForm").onsubmit = (e) => {
     e.preventDefault();
@@ -453,6 +600,14 @@
   let es = null;
   let reconnectTimer = null;
 
+  function stopRoomStream() {
+    clearTimeout(reconnectTimer);
+    if (es) {
+      es.close();
+      es = null;
+    }
+  }
+
   async function showRoomEnd(r, entering = false) {
     if (r.status !== 404 && r.status !== 410) return false;
     const reason = r.status === 404 ? "missing" : (await r.json().catch(() => ({}))).reason;
@@ -462,13 +617,14 @@
 
   function connect() {
     const source = new EventSource(
-      "/wm/events?role=guest&room=" + encodeURIComponent(ROOM) + "&clientId=" + encodeURIComponent(clientId)
+      "/wm/events?role=guest&room=" + encodeURIComponent(ROOM)
     );
     es = source;
     source.addEventListener("state", (e) => {
       if (closed || es !== source) return;
       S = JSON.parse(e.data);
       if (S.closed) return showClosed(S.closed);
+      if (S.nickname) nickname = S.nickname;
       render();
     });
     source.addEventListener("closed", (e) => {
@@ -479,10 +635,13 @@
       if (es !== source) return;
       source.close();
       es = null;
-      if (closed) return;
+      if (closed || leaving) return;
       try {
         const r = await fetch("/wm/room?room=" + encodeURIComponent(ROOM));
         if (await showRoomEnd(r)) return;
+        if (r.status === 401 || (r.ok && !(await r.json()).nickname)) {
+          return showAccess("กรุณาเข้าห้องก่อน");
+        }
       } catch (_) {}
       if (closed) return;
       clearTimeout(reconnectTimer);
@@ -490,16 +649,27 @@
     };
   }
 
-  async function enterRoom() {
+  async function enterRoom(afterJoin = false) {
     if (!ROOM) return location.replace("/");
     $("#roomNameLbl").textContent = ROOM;
     $("#roomFullName").textContent = ROOM;
+    let state;
     try {
       const r = await fetch("/wm/room?room=" + encodeURIComponent(ROOM));
       if (await showRoomEnd(r, true)) return;
-    } catch (_) {}
+      if (r.ok) state = await r.json();
+      else if (r.status !== 401) return showAccess("เกิดข้อผิดพลาด");
+    } catch (_) {
+      return showAccess("เกิดข้อผิดพลาด");
+    }
+    if (!state?.nickname) return showAccess(afterJoin ? "เบราว์เซอร์ไม่สามารถจดจำการเข้าห้องได้" : "");
+    if (closed) return;
+    nickname = state.nickname;
+    S = state;
+    clearInvite();
     store.set("wm.lastRoom", ROOM);
     document.title = "WaterMusic";
+    $("#landing").classList.add("hidden");
     $("#guest").classList.remove("hidden");
     $("#hostBtn").classList.remove("hidden");
     $("#adminBtn").classList.remove("hidden");
@@ -516,7 +686,7 @@
         }
       } catch (_) {}
     }
-    if (!closed) connect();
+    if (!closed && nickname) connect();
   }
 
   enterRoom();

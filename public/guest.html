@@ -17,16 +17,20 @@
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M6 13l6 6 6-6"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.9 3.1-6.5 7-6.5s7 2.6 7 6.5"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m14 6 4 4M4 16l-1 5 5-1L21 7l-4-4L4 16Z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.5" ry="8.5"/><path d="M3.5 12h17"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/></symbol>
+  <symbol id="i-exit" viewBox="0 0 24 24"><path d="M14 4H5v16h9m-4-8h10m-4-4 4 4-4 4"/></symbol>
   <symbol id="i-vol-down" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 12h5"/></symbol>
   <symbol id="i-vol-up" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 12h5"/><path d="M18 9.5v5"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9.5v-5h5"/><path d="M20 14.5v5h-5"/><path d="M20 9.5v-5h-5"/><path d="M4 14.5v5h5"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-limit" viewBox="0 0 24 24"><path d="M4 7h4m4 0h8M4 17h10m4 0h2"/><circle cx="10" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></symbol>
   <symbol id="i-skip" viewBox="0 0 24 24"><path d="M6 5l9 7-9 7z"/><rect x="16" y="5" width="3" height="14" rx="1"/></symbol>
   <symbol id="i-restart" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.9-6.4"/><path d="M3 4.5V10h5.5"/></symbol>
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M7 7l1 12h8l1-12"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 4v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></symbol>
-  <symbol id="i-exit" viewBox="0 0 24 24"><path d="M14 4h-7v16h7"/><path d="M11 12h9"/><path d="M17 8l4 4-4 4"/></symbol>
   <symbol id="i-enter" viewBox="0 0 24 24"><path d="M14 4h5v16h-5"/><path d="M4 12h10"/><path d="M10 8l4 4-4 4"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
 </defs></svg>
@@ -37,11 +41,43 @@
       <div class="brand">Water<b>Music</b></div>
       <div class="roomgroup">
         <div class="langsw inline" id="roomSw">
-          <button class="langbtn" type="button" id="roomBtn"><span id="roomNameLbl"></span><svg class="ic chev" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></svg></button>
-          <div class="langmenu hidden" id="roomMenu"><div class="roomname" id="roomFullName"></div></div>
+          <button class="langbtn" type="button" id="roomBtn"><span id="roomNameLbl" translate="no"></span><svg class="ic chev" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></svg></button>
+          <div class="langmenu hidden" id="roomMenu"><div class="roomname" id="roomFullName" translate="no"></div></div>
         </div>
-        <span id="langSlot"></span>
-        <button class="leavebtn" id="btnLeaveRoom" title="ออกห้อง" aria-label="ออกห้อง"><svg class="ic"><use href="#i-exit"></use></svg></button>
+        <div class="langsw inline" id="roomActions">
+          <button class="langbtn room-options-btn" id="roomOptionsBtn" type="button" aria-label="ตัวเลือกห้อง" aria-expanded="false" aria-controls="roomOptions">
+            <svg class="ic solid" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
+          </button>
+          <div class="langmenu hidden" id="roomOptions">
+            <button type="button" id="changeLanguage" aria-expanded="false" aria-controls="roomLanguages">
+              <svg class="ic" aria-hidden="true"><use href="#i-globe"></use></svg><span>เปลี่ยนภาษา</span>
+            </button>
+            <div class="room-submenu hidden" id="roomLanguages">
+              <button type="button" data-room-lang="th">
+                <svg class="lang-flag" width="24" height="16" aria-hidden="true"><use href="#i-flag-th"></use></svg><span lang="th">ไทย</span>
+                <svg class="ic lang-check" aria-hidden="true"><use href="#i-check"></use></svg>
+              </button>
+              <button type="button" data-room-lang="en">
+                <svg class="lang-flag" width="24" height="16" aria-hidden="true"><use href="#i-flag-en"></use></svg><span lang="en">English</span>
+                <svg class="ic lang-check" aria-hidden="true"><use href="#i-check"></use></svg>
+              </button>
+            </div>
+            <button type="button" id="changeNickname" aria-expanded="false" aria-controls="nicknameForm">
+              <svg class="ic" aria-hidden="true"><use href="#i-pencil"></use></svg><span>เปลี่ยนชื่อเล่น</span>
+            </button>
+            <form class="room-form room-submenu hidden" id="nicknameForm" autocomplete="off">
+              <label for="newNickname">ชื่อเล่น</label>
+              <input id="newNickname" maxlength="24" required>
+              <button type="submit" id="saveNickname">
+                <svg class="ic" aria-hidden="true"><use href="#i-check"></use></svg><span>บันทึก</span>
+              </button>
+              <div class="form-error" id="nicknameError" role="alert"></div>
+            </form>
+            <button type="button" id="btnLeaveRoom">
+              <svg class="ic" aria-hidden="true"><use href="#i-exit"></use></svg><span>ออกจากห้อง</span>
+            </button>
+          </div>
+        </div>
       </div>
     </header>
 
@@ -82,6 +118,7 @@
         <button class="btn small ghost" data-admin="skip"><svg class="ic solid"><use href="#i-skip"></use></svg>ข้าม</button>
         <button class="btn small ghost" data-cmd="restart"><svg class="ic"><use href="#i-restart"></use></svg>เริ่มใหม่</button>
         <button class="btn small ghost" id="adminAccept"><svg class="ic"><use href="#i-lock"></use></svg><span id="adminAcceptLabel">หยุดรับเพลง</span></button>
+        <button class="btn small ghost" id="adminSongLimit" type="button" aria-haspopup="dialog"><svg class="ic" aria-hidden="true"><use href="#i-limit"></use></svg>จำกัดเพลงต่อคน</button>
         <button class="btn small ghost" data-cmd="voldown"><svg class="ic"><use href="#i-vol-down"></use></svg>ลดเสียง</button>
         <button class="btn small ghost" data-cmd="volup"><svg class="ic"><use href="#i-vol-up"></use></svg>เพิ่มเสียง</button>
         <button class="btn small danger" data-admin="clear"><svg class="ic"><use href="#i-trash"></use></svg>ล้างคิว</button>
@@ -100,12 +137,22 @@
 <section id="landing" class="hidden">
   <div>
     <h1 class="brand">Water<b>Music</b></h1>
+    <div id="langSlot"></div>
     <p class="muted" id="landingMsg">ใส่ชื่อห้องที่ขึ้นบนจอใหญ่</p>
     <form id="joinForm" autocomplete="off">
       <div class="keyform">
         <input id="joinKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off" enterkeyhint="go">
         <button class="btn"><svg class="ic"><use href="#i-enter"></use></svg>เข้าห้อง</button>
       </div>
+    </form>
+    <form class="room-form access-form hidden" id="accessForm" autocomplete="off">
+      <label for="joinNickname">ชื่อเล่น</label>
+      <input id="joinNickname" maxlength="24" required>
+      <label id="pinField">รหัสเข้าห้อง
+        <input id="joinPin" inputmode="numeric" minlength="6" maxlength="6" pattern="[0-9]{6}" required>
+      </label>
+      <button class="btn" id="accessBtn" type="submit"><svg class="ic"><use href="#i-enter"></use></svg>เข้าห้อง</button>
+      <div class="form-error" id="accessError" role="alert"></div>
     </form>
   </div>
 </section>
@@ -119,6 +166,7 @@
 <button class="corner right hidden" id="hostBtn"><svg class="ic"><use href="#i-monitor"></use></svg> จอใหญ่</button>
 
 <script src="/i18n.js"></script>
+<script src="/song-limit.js"></script>
   <script src="/guest.js"></script>
 </body>
 </html>
