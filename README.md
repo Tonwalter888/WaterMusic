@@ -50,17 +50,20 @@ python3 -m venv .venv && source .venv/bin/activate   # optional but recommended
 pip install -r requirements.txt
 
 # The backend listens on 127.0.0.1:8080; point the browser at the HTTPS proxy.
-WATERWEB_PUBLIC_URL=https://music.example.com python3 server.py
+WATERMUSIC_PUBLIC_URL=https://music.example.com python3 server.py
 ```
 
 Server environment variables:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `WATERWEB_HOST` | `127.0.0.1` | Bind address (keep on localhost and put a reverse proxy in front for production) |
-| `WATERWEB_PORT` | `8080` | Bind port |
-| `WATERWEB_PUBLIC_URL` | `http://localhost:<port>` | Set to the browser-facing HTTPS origin, including its port if needed |
-| `WATERWEB_YOUTUBE_API_KEY` | unset | Server-side YouTube Data API key for batch age checks. When unset, WaterMusic checks public video metadata. |
+| `WATERMUSIC_HOST` | `127.0.0.1` | Bind address (keep on localhost and put a reverse proxy in front for production) |
+| `WATERMUSIC_PORT` | `8080` | Bind port |
+| `WATERMUSIC_PUBLIC_URL` | `http://localhost:<port>` | Set to the browser-facing HTTPS origin, including its port if needed |
+| `WATERMUSIC_BASE` | empty | Optional path prefix for generated join links |
+| `WATERMUSIC_YOUTUBE_API_KEY` | unset | Server-side YouTube Data API key for batch age checks. When unset, WaterMusic checks public video metadata. |
+
+During upgrades, the previous variable names still work if their `WATERMUSIC_` replacements are unset.
 
 `rooms.json` is an authenticated, encrypted snapshot (Fernet, mode `0600`), written
 atomically. On first startup, an existing plaintext snapshot is migrated in place;
@@ -82,7 +85,7 @@ music.example.com {
 ```
 
 For local browser testing, use `https://localhost:8443` in place of the public
-domain and set `WATERWEB_PUBLIC_URL=https://localhost:8443`. Add `tls internal`
+domain and set `WATERMUSIC_PUBLIC_URL=https://localhost:8443`. Add `tls internal`
 to that Caddy site and trust its local CA in the test browser.
 
 ### How to use
@@ -214,17 +217,20 @@ python3 -m venv .venv && source .venv/bin/activate   # ไม่บังคั�
 pip install -r requirements.txt
 
 # เซิร์ฟเวอร์ฟังที่ 127.0.0.1:8080 ส่วนเบราว์เซอร์เข้า HTTPS ผ่าน reverse proxy
-WATERWEB_PUBLIC_URL=https://music.example.com python3 server.py
+WATERMUSIC_PUBLIC_URL=https://music.example.com python3 server.py
 ```
 
 ตัวแปรสภาพแวดล้อมของเซิร์ฟเวอร์:
 
 | ตัวแปร | ค่าเริ่มต้น | ความหมาย |
 | --- | --- | --- |
-| `WATERWEB_HOST` | `127.0.0.1` | แอดเดรสที่ bind (แนะนำให้ bind localhost ไว้ แล้วใช้ reverse proxy ด้านหน้าสำหรับ production) |
-| `WATERWEB_PORT` | `8080` | พอร์ต |
-| `WATERWEB_PUBLIC_URL` | `http://localhost:<พอร์ต>` | ตั้งเป็น HTTPS origin ที่เบราว์เซอร์ใช้จริง รวมพอร์ตถ้ามี |
-| `WATERWEB_YOUTUBE_API_KEY` | ไม่ได้ตั้ง | คีย์ YouTube Data API ฝั่งเซิร์ฟเวอร์สำหรับตรวจหลายคลิปพร้อมกัน หากไม่ตั้ง ระบบจะใช้ข้อมูลสาธารณะของวิดีโอ |
+| `WATERMUSIC_HOST` | `127.0.0.1` | แอดเดรสที่ bind (แนะนำให้ bind localhost ไว้ แล้วใช้ reverse proxy ด้านหน้าสำหรับ production) |
+| `WATERMUSIC_PORT` | `8080` | พอร์ต |
+| `WATERMUSIC_PUBLIC_URL` | `http://localhost:<พอร์ต>` | ตั้งเป็น HTTPS origin ที่เบราว์เซอร์ใช้จริง รวมพอร์ตถ้ามี |
+| `WATERMUSIC_BASE` | ว่าง | คำนำหน้าพาธสำหรับลิงก์เข้าห้องที่ระบบสร้าง |
+| `WATERMUSIC_YOUTUBE_API_KEY` | ไม่ได้ตั้ง | คีย์ YouTube Data API ฝั่งเซิร์ฟเวอร์สำหรับตรวจหลายคลิปพร้อมกัน หากไม่ตั้ง ระบบจะใช้ข้อมูลสาธารณะของวิดีโอ |
+
+ระหว่างอัปเกรด ยังใช้ชื่อตัวแปรเดิมได้หากยังไม่ได้ตั้งตัวแปร `WATERMUSIC_` ที่ตรงกัน
 
 เซิร์ฟเวอร์เข้ารหัสและตรวจสอบความถูกต้องของ `rooms.json` ด้วย Fernet แล้วเขียนไฟล์แบบอะตอมมิกด้วยสิทธิ์ `0600`
 เมื่ออัปเกรด ระบบจะแปลงไฟล์เดิมให้โดยเก็บรหัสห้อง คิว และตัวตนผู้ฟังไว้ ส่วน Host และผู้ดูแลที่มีเซสชันเก่าต้องเข้าด้วยรหัสอีกครั้ง
@@ -243,7 +249,7 @@ music.example.com {
 ```
 
 หากทดสอบบนเครื่อง ให้ใช้ `https://localhost:8443` แทนโดเมน ตั้ง
-`WATERWEB_PUBLIC_URL=https://localhost:8443` เพิ่ม `tls internal` ให้เว็บนั้นใน Caddy
+`WATERMUSIC_PUBLIC_URL=https://localhost:8443` เพิ่ม `tls internal` ให้เว็บนั้นใน Caddy
 และให้เบราว์เซอร์ทดสอบเชื่อถือ CA ในเครื่อง
 
 ### วิธีใช้งาน

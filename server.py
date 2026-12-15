@@ -40,15 +40,19 @@ BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
 ROOMS_FILE = BASE_DIR / "rooms.json"
 
-HOST = os.environ.get("WATERWEB_HOST", "127.0.0.1")
-PORT = int(os.environ.get("WATERWEB_PORT", "8080"))
-PUBLIC_URL = os.environ.get(
-    "WATERWEB_PUBLIC_URL", f"http://localhost:{PORT}"
-).rstrip("/")
+
+def _watermusic_env(name: str, default: str = "") -> str:
+    # Keep existing deployments working while their environment is migrated.
+    return os.environ.get(f"WATERMUSIC_{name}", os.environ.get(f"WATERWEB_{name}", default))
+
+
+HOST = _watermusic_env("HOST", "127.0.0.1")
+PORT = int(_watermusic_env("PORT", "8080"))
+PUBLIC_URL = _watermusic_env("PUBLIC_URL", f"http://localhost:{PORT}").rstrip("/")
 _public_url = urllib.parse.urlsplit(PUBLIC_URL)
 PUBLIC_ORIGIN = f"{_public_url.scheme}://{_public_url.netloc}"
-BASE_PATH = (os.environ.get("WATERWEB_BASE") or "").rstrip("/")   # โดเมนเพลงเปิดที่ root ไม่ต้องมี /music
-YOUTUBE_API_KEY = os.environ.get("WATERWEB_YOUTUBE_API_KEY", "").strip()
+BASE_PATH = _watermusic_env("BASE").rstrip("/")
+YOUTUBE_API_KEY = _watermusic_env("YOUTUBE_API_KEY").strip()
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
