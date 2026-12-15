@@ -1061,7 +1061,8 @@
   const closeSongLimitDialog = window.bindSongLimitDialog(
     $("#cSongLimit"),
     () => S,
-    (limit) => post("/wm/host/song-limit", { limit }, true)
+    (limit) => post("/wm/host/song-limit", { limit }, true),
+    toast
   );
   $("#cClear").onclick = async () => {
     if (!S || !S.queue.length) return;

@@ -15,13 +15,13 @@
     dialog.classList.add("show");
   }
 
-  async function closeDialog(dialog, value) {
+  async function closeDialog(dialog) {
     if (!dialog.open || dialog.inert) return;
     dialog.inert = true;
     dialog.classList.remove("show");
     const animations = dialog.getAnimations?.() || [];
     if (animations.length) await Promise.allSettled(animations.map((animation) => animation.finished));
-    if (dialog.open) dialog.close(value);
+    if (dialog.open) dialog.close();
   }
 
   window.confirmRoomAction = (message) => {
@@ -44,16 +44,19 @@
         <button class="btn" type="submit" value="confirm">${t("ตกลง")}</button>
       </form>`;
     dialog.querySelector("#roomConfirmationMessage").textContent = t(message);
-    dialog.querySelector("form").onsubmit = (event) => {
-      event.preventDefault();
-      closeDialog(dialog, event.submitter?.value);
-    };
 
     return new Promise((resolve) => {
+      dialog.querySelector("form").onsubmit = (event) => {
+        event.preventDefault();
+        if (dialog.inert) return;
+        closeDialog(dialog);
+        // Let the action run while the dialog animates out.
+        resolve(event.submitter?.value === "confirm");
+      };
       dialog.addEventListener("close", () => {
         dialog.remove();
         confirmation = null;
-        resolve(dialog.returnValue === "confirm");
+        resolve(false);
       }, { once: true });
       document.body.appendChild(dialog);
       try {
@@ -67,10 +70,10 @@
   };
 
   window.cancelRoomConfirmation = () => {
-    if (confirmation?.open) confirmation.close("cancel");
+    if (confirmation) closeDialog(confirmation);
   };
 
-  window.bindSongLimitDialog = (button, getState, saveLimit) => {
+  window.bindSongLimitDialog = (button, getState, saveLimit, notify) => {
     let dialog = null;
     let lastSaved = null;
     let saving = false;
@@ -98,17 +101,20 @@
             <button class="btn ghost" type="button">${t("ยกเลิก")}</button>
             <button class="btn" type="submit">${t("บันทึก")}</button>
           </div>
-        </form>`;
+      </form>`;
       const input = editor.querySelector("input");
       const error = editor.querySelector(".form-error");
-      const submit = editor.querySelector('button[type="submit"]');
       // The POST reply can arrive before the event stream carries the same change.
       input.value = String(lastSaved && lastSaved.seq > state.seq ? lastSaved.songLimit : state.songLimit ?? 0);
 
+      const removeEditor = () => {
+        editor.remove();
+        if (dialog === editor) dialog = null;
+      };
       editor.querySelector('button[type="button"]').onclick = () => closeDialog(editor);
       editor.addEventListener("close", () => {
-        editor.remove();
-        dialog = null;
+        // A failed save can reopen the same form with the entered value.
+        if (!saving && !editor.open) removeEditor();
       });
       editor.querySelector("form").onsubmit = async (event) => {
         event.preventDefault();
@@ -120,20 +126,28 @@
         }
         error.textContent = "";
         saving = true;
-        input.readOnly = true;
-        submit.disabled = true;
+        const closing = closeDialog(editor);
         try {
-          const saved = await saveLimit(limit);
-          if (editor.open && !editor.inert) {
-            lastSaved = saved;
-            closeDialog(editor);
-          }
+          const [saved] = await Promise.all([saveLimit(limit), closing]);
+          if (dialog !== editor) return;
+          lastSaved = saved;
+          const message = saved.songLimit === 0
+            ? t("ตั้งเป็นไม่จำกัดเพลงต่อคนแล้ว")
+            : t("ปรับลิมิตเป็น {limit} เพลงต่อคนแล้ว").replace("{limit}", saved.songLimit);
+          notify?.(message, "ok");
         } catch (err) {
-          if (editor.open && !editor.inert) error.textContent = t(err.message);
+          await closing;
+          if (dialog !== editor) return;
+          if (document.querySelector("dialog[open]")) {
+            notify?.(err.message, "err");
+            return;
+          }
+          error.textContent = t(err.message);
+          editor.inert = false;
+          openDialog(editor);
         } finally {
           saving = false;
-          input.readOnly = false;
-          submit.disabled = false;
+          if (!editor.open) removeEditor();
         }
       };
       document.body.appendChild(editor);
@@ -142,7 +156,9 @@
 
     return () => {
       lastSaved = null;
-      if (dialog?.open) closeDialog(dialog);
+      const editor = dialog;
+      dialog = null;
+      if (editor) closeDialog(editor);
     };
   };
 })();

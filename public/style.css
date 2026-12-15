@@ -300,6 +300,8 @@ h2.sec {
 
 /* guide */
 .guide {
+  --guide-duration: 200ms;
+  --guide-easing: cubic-bezier(0.3, 0, 0.5, 1);
   margin-top: 16px; background: var(--panel); border: 1px solid var(--line);
   border-radius: var(--radius); padding: 0 14px;
 }
@@ -310,6 +312,19 @@ h2.sec {
 .guide summary::after { content: 'แสดง'; color: var(--muted); font-size: 13px; font-weight: 400; }
 .guide[open] summary::after { content: 'ซ่อน'; }
 .guide summary::-webkit-details-marker { display: none; }
+@supports selector(details::details-content) and (transition-behavior: allow-discrete) {
+  .guide::details-content {
+    display: grid; grid-template-rows: 0fr; opacity: 0;
+    transition:
+      grid-template-rows var(--guide-duration) var(--guide-easing),
+      opacity var(--guide-duration) var(--guide-easing),
+      content-visibility var(--guide-duration) allow-discrete;
+  }
+  .guide[open]::details-content {
+    grid-template-rows: 1fr; opacity: 1;
+  }
+  .guide-content { min-height: 0; overflow: hidden; }
+}
 .steps {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px; margin-bottom: 16px;
@@ -592,6 +607,7 @@ body:not(.immersive) .stage-wrap:not(.solo) .stage { aspect-ratio: 16 / 9; }
 .headtools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 
 @media (max-width: 640px) {
+  .guide { --guide-duration: 250ms; }
   .steps { grid-template-columns: minmax(0, 1fr); }
   .steps figure { max-width: 340px; margin: 0 auto; }
 }
@@ -655,6 +671,7 @@ h2.sec { font-size: clamp(11px, 0.55vw + 8px, 15px); }
 @media (prefers-reduced-motion: reduce) {
   .menu-motion, .langbtn .chev, #banner.dismiss,
   .dialog-motion, .dialog-motion::backdrop, .gate, .takeover-card { transition: none; }
+  .guide::details-content { transition: none; }
 }
 .langmenu button {
   display: flex; align-items: center; gap: 9px;

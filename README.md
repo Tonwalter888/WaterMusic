@@ -60,6 +60,7 @@ Server environment variables:
 | `WATERWEB_HOST` | `127.0.0.1` | Bind address (keep on localhost and put a reverse proxy in front for production) |
 | `WATERWEB_PORT` | `8080` | Bind port |
 | `WATERWEB_PUBLIC_URL` | `http://localhost:<port>` | Set to the browser-facing HTTPS origin, including its port if needed |
+| `WATERWEB_YOUTUBE_API_KEY` | unset | Server-side YouTube Data API key for batch age checks. When unset, WaterMusic checks public video metadata. |
 
 `rooms.json` is an authenticated, encrypted snapshot (Fernet, mode `0600`), written
 atomically. On first startup, an existing plaintext snapshot is migrated in place;
@@ -93,8 +94,8 @@ to that Caddy site and trust its local CA in the test browser.
 
 #### 2. Guest (phone)
 1. Scan the QR code and enter a nickname, or type the room name and enter both a nickname and the guest PIN.
-2. **Paste a YouTube link** → goes straight into the queue. **Type a song name** →
-   shows YouTube search results to tap and add.
+2. **Paste a YouTube link** to add it, or **type a song name** and tap a search result.
+   Videos that YouTube confirms are age-restricted are hidden from search and cannot be added.
 3. Your own songs can be removed or skipped; everyone's songs play in the order they were added.
 4. Use **⋮** beside the room name to change language, change your nickname, or leave the room.
 
@@ -223,6 +224,7 @@ WATERWEB_PUBLIC_URL=https://music.example.com python3 server.py
 | `WATERWEB_HOST` | `127.0.0.1` | แอดเดรสที่ bind (แนะนำให้ bind localhost ไว้ แล้วใช้ reverse proxy ด้านหน้าสำหรับ production) |
 | `WATERWEB_PORT` | `8080` | พอร์ต |
 | `WATERWEB_PUBLIC_URL` | `http://localhost:<พอร์ต>` | ตั้งเป็น HTTPS origin ที่เบราว์เซอร์ใช้จริง รวมพอร์ตถ้ามี |
+| `WATERWEB_YOUTUBE_API_KEY` | ไม่ได้ตั้ง | คีย์ YouTube Data API ฝั่งเซิร์ฟเวอร์สำหรับตรวจหลายคลิปพร้อมกัน หากไม่ตั้ง ระบบจะใช้ข้อมูลสาธารณะของวิดีโอ |
 
 เซิร์ฟเวอร์เข้ารหัสและตรวจสอบความถูกต้องของ `rooms.json` ด้วย Fernet แล้วเขียนไฟล์แบบอะตอมมิกด้วยสิทธิ์ `0600`
 เมื่ออัปเกรด ระบบจะแปลงไฟล์เดิมให้โดยเก็บรหัสห้อง คิว และตัวตนผู้ฟังไว้ ส่วน Host และผู้ดูแลที่มีเซสชันเก่าต้องเข้าด้วยรหัสอีกครั้ง
@@ -253,7 +255,8 @@ music.example.com {
 
 #### 2. ผู้ฟัง (Guest, บนมือถือ)
 1. สแกน QR จากจอใหญ่แล้วใส่ชื่อเล่น หรือพิมพ์ชื่อห้องที่หน้าแรกแล้วใส่ทั้งชื่อเล่นและรหัสผู้ฟัง
-2. **วางลิงก์ YouTube** → เพลงเข้าคิวทันที หรือ **พิมพ์ชื่อเพลง** → เลือกจากผลค้นหา YouTube
+2. **วางลิงก์ YouTube** เพื่อเพิ่มเพลง หรือ **พิมพ์ชื่อเพลง** แล้วเลือกจากผลค้นหา
+   คลิปที่ YouTube ยืนยันว่าจำกัดอายุจะไม่แสดงในผลค้นหาและเพิ่มเข้าคิวไม่ได้
 3. ลบ/ข้ามได้เฉพาะเพลงของตัวเอง ทุกเพลงจะเล่นตามลำดับที่เพิ่มเข้ามา
 4. ใช้ปุ่ม **⋮** ข้างชื่อห้องเพื่อเปลี่ยนภาษา เปลี่ยนชื่อเล่น หรือออกจากห้อง
 

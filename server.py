@@ -2,7 +2,7 @@
 """WaterMusic — "Music Shooter"-style party jukebox.
 
 Guests join with a nickname and a room PIN or encrypted QR invitation. A YouTube
-link queues instantly; text searches YouTube. The big screen plays the previews
+link adds a song; text searches YouTube. The big screen plays the previews
 (youtube preview player, left) with the queue always live on the right.
 An admin password gives remote control from any device.
 
@@ -10,6 +10,7 @@ Live updates over Server-Sent Events.
 """
 
 import base64
+import gzip
 import hashlib
 import json
 import math
@@ -23,7 +24,10 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from functools import lru_cache
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Full, Queue
@@ -44,6 +48,7 @@ PUBLIC_URL = os.environ.get(
 _public_url = urllib.parse.urlsplit(PUBLIC_URL)
 PUBLIC_ORIGIN = f"{_public_url.scheme}://{_public_url.netloc}"
 BASE_PATH = (os.environ.get("WATERWEB_BASE") or "").rstrip("/")   # โดเมนเพลงเปิดที่ root ไม่ต้องมี /music
+YOUTUBE_API_KEY = os.environ.get("WATERWEB_YOUTUBE_API_KEY", "").strip()
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -457,6 +462,13 @@ def load_rooms():
 # YouTube helpers
 # --------------------------------------------------------------------------- #
 
+AGE_WORKERS = 14
+AGE_POOL = ThreadPoolExecutor(max_workers=AGE_WORKERS, thread_name_prefix="youtube-age")
+AGE_PENDING: dict[str, Future] = {}
+AGE_CACHE: OrderedDict[str, tuple[bool | None, float]] = OrderedDict()
+AGE_LOCK = threading.Lock()
+AGE_API_WORK = threading.BoundedSemaphore(4)
+
 
 def _text(node) -> str:
     if not node:
@@ -507,7 +519,7 @@ def yt_search(query: str, limit: int = 12) -> list:
             vr = node.get("videoRenderer")
             if isinstance(vr, dict):
                 vid = vr.get("videoId")
-                if vid and vid not in seen:
+                if isinstance(vid, str) and VIDEO_ID_RE.fullmatch(vid) and vid not in seen:
                     seen.add(vid)
                     thumbs = (vr.get("thumbnail") or {}).get("thumbnails") or []
                     thumb = (
@@ -560,28 +572,148 @@ def extract_video_id(url: str):
     return None
 
 
-def _watch_details(video_id: str) -> dict:
-    url = f"https://www.youtube.com/watch?v={video_id}"
+def _watch_details(video_id: str, *, timeout: float = 12) -> dict:
+    url = f"https://www.youtube.com/watch?v={video_id}&hl=en"
     req = urllib.request.Request(
-        url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+1"}
+        url,
+        headers={
+            "User-Agent": UA,
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip",
+            "Cookie": "CONSENT=YES+1",
+        },
     )
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        html = resp.read().decode("utf-8", "replace")
-    marker = "var ytInitialPlayerResponse = "
-    idx = html.find(marker)
-    if idx < 0:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if resp.headers.get("Content-Encoding") == "gzip":
+            with gzip.GzipFile(fileobj=resp) as stream:
+                raw = stream.read(2 * 1024 * 1024)
+        else:
+            raw = resp.read(2 * 1024 * 1024)
+    html = raw.decode("utf-8", "replace")
+    head = html.partition("</head>")[0]
+    if re.search(r"""<meta\s+property=["']og:restrictions:age["']\s+content=["']18\+?["']""", head):
+        return {"ageRestricted": True}
+    _, marker, payload = html.partition("var ytInitialPlayerResponse = ")
+    if not marker:
         return {}
-    start = html.index("{", idx)
-    data, _ = json.JSONDecoder().raw_decode(html[start:])
+    data, _ = json.JSONDecoder().raw_decode(payload.lstrip())
+    if not isinstance(data, dict):
+        return {}
     details = data.get("videoDetails") or {}
+    if details.get("videoId", video_id) != video_id:
+        return {}
+    playback = data.get("playabilityStatus") or {}
+    status = playback.get("status")
+    reason = _text(playback.get("reason")).casefold()
+    if (
+        status in ("AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED")
+        or playback.get("desktopLegacyAgeGateReason")
+        or any(phrase in reason for phrase in ("confirm your age", "verify your age", "age-restricted", "age restricted"))
+    ):
+        return {"ageRestricted": True}
     thumbs = (details.get("thumbnail") or {}).get("thumbnails") or []
     secs = int(details.get("lengthSeconds") or 0)
     return {
+        "ageRestricted": False if status == "OK" else None,
         "title": details.get("title", ""),
         "author": details.get("author", ""),
         "duration": None if secs == 0 or secs > 108000 else secs,
-        "thumb": thumbs[-1]["url"] if thumbs else "",
+        "thumb": thumbs[-1].get("url", "") if thumbs else "",
     }
+
+
+def _cached_age_ratings(video_ids: list[str]) -> dict[str, bool | None]:
+    now = time.monotonic()
+    with AGE_LOCK:
+        return {
+            vid: entry[0]
+            for vid in video_ids
+            if (entry := AGE_CACHE.get(vid)) and entry[1] > now
+        }
+
+
+def _store_age_ratings(ratings: dict[str, bool | None]) -> None:
+    now = time.monotonic()
+    with AGE_LOCK:
+        for vid, rating in ratings.items():
+            previous = AGE_CACHE.get(vid)
+            if previous and previous[1] > now and (rating is None or previous[0] is True):
+                continue
+            AGE_CACHE[vid] = (rating, now + (30 if rating is None else 1800))
+            AGE_CACHE.move_to_end(vid)
+        while len(AGE_CACHE) > 1024:
+            AGE_CACHE.popitem(last=False)
+
+
+def _api_age_ratings(video_ids: list[str]) -> dict[str, bool]:
+    if not video_ids or not YOUTUBE_API_KEY or not AGE_API_WORK.acquire(blocking=False):
+        return {}
+    try:
+        params = urllib.parse.urlencode({
+            "part": "contentDetails",
+            "id": ",".join(video_ids),
+            "fields": "items(id,contentDetails(duration,contentRating(ytRating)))",
+        })
+        req = urllib.request.Request(f"https://youtube.googleapis.com/youtube/v3/videos?{params}")
+        req.add_unredirected_header("X-Goog-Api-Key", YOUTUBE_API_KEY)
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            data = json.loads(resp.read(64 * 1024))
+        return {
+            item["id"]: (item["contentDetails"].get("contentRating") or {}).get("ytRating") == "ytAgeRestricted"
+            for item in data.get("items", [])
+            if item.get("id") in video_ids and isinstance(item.get("contentDetails"), dict)
+        }
+    except (OSError, HTTPException, ValueError, AttributeError, TypeError):
+        return {}
+    finally:
+        AGE_API_WORK.release()
+
+
+def _probe_watch_age(video_id: str) -> None:
+    try:
+        details = _watch_details(video_id, timeout=2)
+    except (OSError, HTTPException, EOFError, ValueError, AttributeError, TypeError):
+        details = {}
+    rating = details.pop("ageRestricted", None)
+    _store_age_ratings({video_id: rating})
+    if rating is False and details.get("title") and details.get("author") and not meta_cached(video_id):
+        meta_store(video_id, {"videoId": video_id, **details})
+
+
+def _forget_age_probe(video_id: str) -> None:
+    with AGE_LOCK:
+        AGE_PENDING.pop(video_id, None)
+
+
+def _queue_age_probe(video_id: str, max_pending: int) -> Future | None:
+    with AGE_LOCK:
+        if video_id in AGE_PENDING:
+            return AGE_PENDING[video_id]
+        entry = AGE_CACHE.get(video_id)
+        if (entry and entry[1] > time.monotonic()) or len(AGE_PENDING) >= max_pending:
+            return None
+        task = AGE_POOL.submit(_probe_watch_age, video_id)
+        AGE_PENDING[video_id] = task
+    task.add_done_callback(lambda _: _forget_age_probe(video_id))
+    return task
+
+
+def video_age_ratings(
+    video_ids: list[str], *, watch_wait: float, reserved_slots: int = 0,
+) -> dict[str, bool | None]:
+    cached = _cached_age_ratings(video_ids)
+    missing = [vid for vid in video_ids if vid not in cached]
+    checked = _api_age_ratings(missing)
+    _store_age_ratings(checked)
+    # Public watch pages can confirm age gates when the API has no answer.
+    max_pending = AGE_WORKERS - reserved_slots
+    pending = [
+        task for vid in missing
+        if vid not in checked and (task := _queue_age_probe(vid, max_pending))
+    ]
+    if pending:
+        wait(pending, timeout=watch_wait)
+    return _cached_age_ratings(video_ids)
 
 
 def link_item(video_id: str) -> dict:
@@ -609,7 +741,11 @@ def link_item(video_id: str) -> dict:
 
     if not item["title"] or not item["author"] or item["duration"] is None:
         try:
-            for key, value in _watch_details(video_id).items():
+            details = _watch_details(video_id)
+            rating = details.pop("ageRestricted", None)
+            if rating is not None:
+                _store_age_ratings({video_id: rating})
+            for key, value in details.items():
                 if value and not item.get(key):
                     item[key] = value
         except Exception:  # noqa: BLE001
@@ -992,6 +1128,10 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     term = query.get("q", "").strip()[:200]
                     results = yt_search(term) if term else []
+                    ratings = video_age_ratings(
+                        [item["videoId"] for item in results], watch_wait=1.2, reserved_slots=2,
+                    )
+                    results = [item for item in results if ratings.get(item["videoId"]) is not True]
                     for item in results:
                         meta_store(item["videoId"], item)
                     return self._json(200, {"results": results})
@@ -1120,6 +1260,11 @@ class Handler(BaseHTTPRequestHandler):
                     vid = body["videoId"]
                 else:
                     return self._json(400, {"error": "ไม่มีเพลงให้เพิ่ม"})
+                if video_age_ratings([vid], watch_wait=2).get(vid) is True:
+                    return self._json(422, {
+                        "error": "ไม่สามารถเพิ่มวิดีโอนี้ได้ เนื่องจากถูกจำกัดอายุ",
+                        "code": "age_restricted",
+                    })
                 # Search and metadata workers populate this cache with YouTube data.
                 cached = meta_cached(vid)
                 info = cached or {

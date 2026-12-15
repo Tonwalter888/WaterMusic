@@ -98,7 +98,7 @@
   // ---------------------------------------------------------------- //
   const looksLikeLink = (s) => /youtu\.?be|youtube\.com|^[\w-]{11}$/.test(s);
 
-  async function add(payload) {
+  async function add(payload, resultRow) {
     try {
       if (S && S.accepting === false && !adminSession) {
         toast("ห้องปิดรับเพลงชั่วคราว", "err");
@@ -109,7 +109,9 @@
       $("#q").value = "";
       $("#results").innerHTML = "";
     } catch (e) {
-      toast(e.message, "err");
+      const ageRestricted = e.code === "age_restricted";
+      if (ageRestricted) resultRow?.remove();
+      toast(ageRestricted ? "วิดีโอนี้จำกัดอายุ" : e.message, "err");
     }
   }
 
@@ -144,7 +146,7 @@
     const addBtn = e.target.closest(".add");
     if (!addBtn) return;
     const row = e.target.closest(".song");
-    if (row) add({ videoId: row.dataset.id });
+    if (row) add({ videoId: row.dataset.id }, row);
   };
 
   // ---------------------------------------------------------------- //
@@ -461,7 +463,8 @@
   const closeSongLimitDialog = window.bindSongLimitDialog(
     $("#adminSongLimit"),
     () => adminSession ? S : null,
-    (limit) => api("/wm/host/song-limit", { room: ROOM, role: "admin", limit })
+    (limit) => api("/wm/host/song-limit", { room: ROOM, role: "admin", limit }),
+    toast
   );
 
   function setAdmin(active) {
