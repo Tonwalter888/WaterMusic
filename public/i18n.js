@@ -7,6 +7,12 @@
   let LANG = "th";
   try { LANG = localStorage.getItem(LS_KEY) || "th"; } catch (_) {}
   if (LANG !== "en") LANG = "th";
+  // Remove credentials stored by older releases; current sessions use HttpOnly cookies.
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("wm.hostToken.") || key.startsWith("wm.admin.")) localStorage.removeItem(key);
+    }
+  } catch (_) {}
 
   // ---- ดิกชันนารี: ไทย -> อังกฤษ (key = ข้อความไทยที่ใช้จริงในเว็บ) ----
   const MAP = {
@@ -158,6 +164,9 @@
     "รหัสห้องไม่ถูกต้อง": "Wrong room password",
     "กรุณาเข้าห้องก่อน": "Join the room first",
     "กรุณาส่งข้อมูลแบบ JSON": "Send the request as JSON",
+    "ไม่อนุญาตคำขอจากเว็บไซต์อื่น": "Requests from other sites are not allowed",
+    "ข้อมูลคำขอไม่ถูกต้อง": "Invalid request",
+    "ข้อมูลคำขอใหญ่เกินไป": "Request is too large",
     "รหัสเข้าห้องไม่ถูกต้อง": "Incorrect join PIN",
     "คำเชิญไม่ถูกต้องหรือหมดอายุแล้ว": "This invitation is invalid or has expired",
     "ใส่ชื่อเล่น 1–24 ตัวอักษร": "Enter a nickname of 1–24 characters",
@@ -237,7 +246,7 @@
   // https://commons.wikimedia.org/wiki/File:Flag_of_Thailand.svg
   // https://commons.wikimedia.org/wiki/File:Flag_of_the_United_Kingdom_(3-5).svg
   const flagSymbols = `
-    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <svg class="icon-definitions" width="0" height="0" aria-hidden="true">
       <defs>
         <symbol id="i-flag-th" viewBox="0 0 9 6">
           <rect width="9" height="6" fill="#A51931"/>
@@ -272,7 +281,7 @@
       '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.5" ry="8.5"/><path d="M3.5 12h17"/></svg>' +
       '<svg class="ic chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>' +
       "</button>" +
-      '<div class="langmenu hidden" id="langMenu">' +
+      '<div class="langmenu menu-motion" id="langMenu" inert>' +
       languageOption("th", "ไทย") +
       languageOption("en", "English") +
       "</div>";
@@ -281,22 +290,27 @@
 
     const menu = document.getElementById("langMenu");
     const btn = document.getElementById("langBtn");
+    function setOpen(open) {
+      menu.toggleAttribute("inert", !open);
+      wrap.classList.toggle("open", open);
+      btn.setAttribute("aria-expanded", String(open));
+    }
     btn.setAttribute("aria-label", t("เปลี่ยนภาษา"));
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      const open = menu.classList.toggle("hidden") === false;
-      wrap.classList.toggle("open", open); // หมุนตัว v -> ^
-      btn.setAttribute("aria-expanded", String(open));
+      setOpen(menu.hasAttribute("inert"));
     });
     menu.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-lang]");
       if (b) setLanguage(b.dataset.lang);
     });
     document.addEventListener("click", (e) => {
-      if (!wrap.contains(e.target)) {
-        menu.classList.add("hidden");
-        wrap.classList.remove("open");
-        btn.setAttribute("aria-expanded", "false");
+      if (!wrap.contains(e.target)) setOpen(false);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !menu.hasAttribute("inert")) {
+        setOpen(false);
+        btn.focus();
       }
     });
   }

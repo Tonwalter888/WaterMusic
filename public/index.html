@@ -10,7 +10,7 @@
 </head>
 <body>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<svg class="icon-definitions" width="0" height="0" aria-hidden="true"><defs>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/></symbol>
   <symbol id="i-enter" viewBox="0 0 24 24"><path d="M14 4h5v16h-5"/><path d="M4 12h10"/><path d="M10 8l4 4-4 4"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
@@ -29,8 +29,8 @@
   </div>
 </section>
 
-<button class="corner right" id="hostBtn"><svg class="ic"><use href="#i-monitor"></use></svg> จอใหญ่</button>
-<form class="miniForm right hidden" id="hostForm" autocomplete="off">
+<button class="corner right" id="hostBtn" type="button" aria-expanded="false" aria-controls="hostForm"><svg class="ic"><use href="#i-monitor"></use></svg> จอใหญ่</button>
+<form class="miniForm right menu-motion" id="hostForm" autocomplete="off" inert>
   <input id="hostKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off">
   <button class="btn small" title="สร้างห้อง" aria-label="สร้างห้อง"><svg class="ic"><use href="#i-plus"></use></svg>สร้าง</button>
 </form>

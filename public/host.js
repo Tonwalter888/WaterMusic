@@ -4,15 +4,15 @@
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
-    del(k) { try { localStorage.removeItem(k); } catch (_) {} },
   };
 
   const segs = location.pathname.split("/").filter(Boolean);
   const hostIdx = segs.indexOf("host");
   const pathKey = decodeURIComponent(hostIdx >= 0 && segs[hostIdx + 1] ? segs[hostIdx + 1] : "");
   let ROOM = pathKey;
-  let token = store.get("wm.hostToken." + ROOM) || "";
+  let hostSession = "";
   let S = null, es = null, closed = false, started = false;
+  let claimPending = false;
   let hostSessionEstablished = false; // เคยยืนยันตัวเป็น host สำเร็จในรอบนี้ — ใช้จำแนก "โดนแย่ง" จาก "token โทรม"
   let volume = parseInt(store.get("wm.vol") || "100", 10) || 100;
   let lastNowId = null, lastCmdSeq = null;
@@ -66,16 +66,17 @@
   function gateError(msg) { $("#gateErr").textContent = window.t(msg || ""); }
 
   async function post(path, body, quiet) {
-    const sessionToken = token;
+    const session = hostSession;
     const r = await fetch(path, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(Object.assign({ room: ROOM, token: sessionToken }, body || {})),
+      body: JSON.stringify({ ...body, room: ROOM, role: "host", hostSession: session }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const sessionGone = started && [401, 404, 410].includes(r.status);
-      if (sessionGone) handleHostSessionStatus(r.status, j.reason, sessionToken).catch(() => {});
-      if (!quiet && !sessionGone && sessionToken === token) toast(j.error || "เกิดข้อผิดพลาด", "err");
+      const status = j.code === "staff_required" ? 401 : r.status;
+      const sessionGone = started && (status === 401 || status === 410 || j.code === "room_missing");
+      if (sessionGone) handleHostSessionStatus(status, j.reason, session).catch(() => {});
+      if (!quiet && !sessionGone && session === hostSession) toast(j.error || "เกิดข้อผิดพลาด", "err");
       throw new Error(j.error || "เกิดข้อผิดพลาด");
     }
     return j;
@@ -89,16 +90,18 @@
   $("#gateUrl").textContent = joinUrl();
 
   function openGate(msg) {
-    $("#startOv").classList.remove("hidden");
+    $("#startOv").removeAttribute("inert");
     if (msg) gateError(msg);
   }
 
   async function claim(force) {
+    if (claimPending || started) return;
     gateError("");
     const key = cleanName($("#pwKey").value);
     const password = $("#pw").value;
     if (!key) return gateError("ใส่ชื่อห้องก่อน");
     if (!password) return gateError("ใส่รหัสห้องก่อน (ถ้าเป็นห้องใหม่ ตั้งเองได้เลย)");
+    claimPending = true;
     try {
       const r = await fetch("/wm/host/claim", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -112,19 +115,21 @@
         }
         return gateError(j.error || "ยึดห้องไม่สำเร็จ");
       }
-      token = j.token;
-      store.set("wm.hostToken." + j.room, token);
       if (j.room !== ROOM) return (location.href = "/host/" + encodeURIComponent(j.room));
+      hostSession = j.hostSession;
       lastCmdSeq = j.cmdSeq ?? null;
       closed = false;
-      hostSessionEstablished = true;
+      hostSessionEstablished = false;
+      $("#pw").value = "";
       $("#startLabel").textContent = window.t("เปิดห้อง");
       $("#gateErr").textContent = "";
       if (j.created) toast("เปิดห้องแล้ว อย่าลืมรหัสห้องที่ตั้งไว้นะ", "ok");
-      $("#startOv").classList.add("hidden");
+      $("#startOv").setAttribute("inert", "");
       start();
     } catch (e) {
       gateError(e.message);
+    } finally {
+      claimPending = false;
     }
   }
 
@@ -132,31 +137,28 @@
   $("#takeBtn").onclick = (e) => { e.preventDefault(); claim(true); };
 
   async function verifySession() {
-    const sessionToken = token;
     try {
-      const r = await fetch("/wm/host/check?room=" + encodeURIComponent(ROOM) + "&token=" + encodeURIComponent(sessionToken));
+      const r = await fetch("/wm/host/check?room=" + encodeURIComponent(ROOM));
       const j = await r.json().catch(() => ({}));
-      if (token !== sessionToken) return;
-      if (r.ok) {
+      if (started || claimPending) return;
+      if (r.ok && j.hostSession) {
+        hostSession = j.hostSession;
         lastCmdSeq = j.cmdSeq ?? null;
         hostSessionEstablished = true;
-        $("#startOv").classList.add("hidden");
+        $("#startOv").setAttribute("inert", "");
         return start();
       }
-      if ([401, 404, 410].includes(r.status)) {
-        return handleHostSessionStatus(r.status, j.reason, sessionToken);
-      }
+      if (r.status === 410) return showClosed(j.reason);
     } catch (_) {}
-    if (token !== sessionToken) return;
-    token = "";
-    store.del("wm.hostToken." + ROOM);
-    openGate("เซสชันหมดอายุ  ใส่รหัสห้องอีกครั้ง");
+    if (!started && !claimPending) {
+      openGate("");
+      $("#pw").focus();
+    }
   }
 
   // ---------------------------------------------------------------- //
   // ข้อมูลสด
   // ---------------------------------------------------------------- //
-  let esFallback = false;
   let reconnectTimer = null;
   let sessionCheckRunning = false;
 
@@ -168,14 +170,14 @@
   async function checkHostSession() {
     if (sessionCheckRunning || closed || !started) return;
     sessionCheckRunning = true;
-    const sessionToken = token;
+    const session = hostSession;
     try {
       const r = await fetch(
-        "/wm/host/check?room=" + encodeURIComponent(ROOM) + "&token=" + encodeURIComponent(sessionToken)
+        "/wm/host/check?room=" + encodeURIComponent(ROOM) + "&hostSession=" + encodeURIComponent(session)
       );
       if ([401, 404, 410].includes(r.status)) {
         const j = await r.json().catch(() => ({}));
-        await handleHostSessionStatus(r.status, j.reason, sessionToken);
+        await handleHostSessionStatus(r.status, j.reason, session);
       }
     } catch (_) {
       // เครือข่ายขัดข้องชั่วคราว: คงหน้าไว้และลอง SSE ใหม่
@@ -184,8 +186,8 @@
     }
   }
 
-  async function handleHostSessionStatus(status, reason, sessionToken) {
-    if (closed || token !== sessionToken) return;
+  async function handleHostSessionStatus(status, reason, session) {
+    if (closed || hostSession !== session) return;
     if (status === 401 && hostSessionEstablished) {
       try {
         const r = await fetch("/wm/room?room=" + encodeURIComponent(ROOM));
@@ -196,7 +198,7 @@
         }
       } catch (_) {}
     }
-    if (closed || token !== sessionToken) return;
+    if (closed || hostSession !== session) return;
     if (status === 404 || status === 410) {
       showClosed(status === 404 ? "missing" : reason);
     } else if (status === 401) {
@@ -206,15 +208,16 @@
   }
 
   function connect() {
-    // เข้าระบบด้วย cookie (HttpOnly) — โทเคนไม่ต้องอยู่ใน URL/ประวัติ
+    // The cookie authenticates; the generation ID only pins this tab to its claim.
     const url = "/wm/events?role=host&room=" + encodeURIComponent(ROOM) +
-      (esFallback && token ? "&token=" + encodeURIComponent(token) : "");
+      "&hostSession=" + encodeURIComponent(hostSession);
     const source = new EventSource(url);
     es = source;
     source.addEventListener("state", (e) => {
       if (closed || es !== source) return;
       S = JSON.parse(e.data);
       if (S.closed) return showClosed(S.closed);
+      hostSessionEstablished = true;
       if (playbackIntent && (playbackIntent.id !== S.now?.id ||
           playbackIntent.revision <= S.playback.revision)) {
         playbackIntent = null;
@@ -232,16 +235,10 @@
       source.close();
       es = null;
       if (closed) return;
-      if (!esFallback && token) {
-        // เบราว์เซอร์บล็อกคุกกี้ — ถอยไปใช้ช่องทางโทเคนเดิม
-        esFallback = true;
-        scheduleReconnect(300);
-      } else {
-        scheduleReconnect(2500);
-      }
+      scheduleReconnect(2500);
       checkHostSession();
     };
-    fetch("/wm/room?room=" + encodeURIComponent(ROOM), { headers: { Authorization: "Bearer " + token } })
+    fetch("/wm/room?" + new URLSearchParams({ room: ROOM, hostSession }))
       .then(async (r) => {
         const s = await r.json().catch(() => null);
         if (closed || es !== source) return;
@@ -264,12 +261,12 @@
     closed = true;
     started = false;
     closeSongLimitDialog();
+    window.cancelRoomConfirmation();
     releaseScreenWakeLock();
     clearTimeout(reconnectTimer);
     if (es) { try { es.close(); } catch (_) {} }
     es = null;
-    token = "";
-    store.del("wm.hostToken." + ROOM);
+    hostSession = "";
     // หยุดเพลง + ล้าง player/คิว/QR ไม่ให้อะไรค้าง (เสียง/รายการ/โค้ดสแกน)
     try { if (playerReady && player && player.stopVideo) player.stopVideo(); } catch (_) {}
     restorePauseSound();
@@ -288,6 +285,8 @@
     $("#prog").style.width = "0";
     $("#pos").textContent = "0:00";
     $("#dur").textContent = "0:00";
+    clearTimeout(banner._t);
+    lastNowId = null;
     $("#banner").classList.add("hidden");
     ["#qrBig", "#qrSmall"].forEach((sel) => {
       const el = $(sel);
@@ -301,7 +300,7 @@
       const el = $(sel);
       if (el) el.textContent = "";
     });
-    $("#startOv").classList.remove("hidden");
+    $("#startOv").removeAttribute("inert");
     $("#pwKey").value = ROOM || cleanName($("#pwKey").value);
     $("#pw").value = "";
     gateError(msg);
@@ -323,13 +322,15 @@
   }
   function showTakeover() {
     returnToGate("", false);
-    $("#takeoverOv").classList.remove("hidden");
+    $("#takeoverOv").removeAttribute("inert");
     const ok = $("#takeoverOk");
     if (ok) ok.focus();
   }
-  $("#takeoverOk").addEventListener("click", () => {
-    $("#takeoverOv").classList.add("hidden");
-  });
+  function dismissTakeover() {
+    $("#takeoverOv").setAttribute("inert", "");
+    $("#pw").focus();
+  }
+  $("#takeoverOk").addEventListener("click", dismissTakeover);
 
   // ---------------------------------------------------------------- //
   // แสดงผล
@@ -380,9 +381,11 @@
           )).join("")
       : '<div class="empty muted">ยังไม่มีเพลง  ให้ทุกคนเพิ่มเพลงเข้ามา</div>';
 
-    if (now && now.id !== lastNowId) {
-      lastNowId = now.id;
-      banner("กำลังเล่น", now.title || "");
+    const nowId = now?.id ?? null;
+    if (nowId !== lastNowId) {
+      lastNowId = nowId;
+      if (now) banner("กำลังเล่น", now.title || "");
+      else dismissBanner();
     }
 
     if (window.translatePage) window.translatePage();
@@ -391,11 +394,16 @@
   }
 
   function banner(t, b) {
-    $("#banner").classList.remove("hidden");
+    clearTimeout(banner._t);
     $("#bT").textContent = window.t(t);
     $("#bB").textContent = b;
+    $("#banner").classList.remove("hidden", "dismiss");
+    banner._t = setTimeout(dismissBanner, 5200);
+  }
+
+  function dismissBanner() {
     clearTimeout(banner._t);
-    banner._t = setTimeout(() => $("#banner").classList.add("hidden"), 5200);
+    $("#banner").classList.add("dismiss");
   }
 
   function tick() {
@@ -1034,13 +1042,17 @@
     if (e.key === "F11") {
       e.preventDefault();
       toggleFullscreen();
+    } else if (e.key === "Escape" && !$("#takeoverOv").hasAttribute("inert")) {
+      dismissTakeover();
     }
   });
   $("#cFull").onclick = () => toggleFullscreen();
   $("#cAccept").onclick = async () => {
     if (!S) return;
+    const session = hostSession;
     const on = S.accepting === false;
-    if (!on && !confirm(window.t("หยุดรับเพลงชั่วคราว? (คิวเดิมยังอยู่)"))) return;
+    if (!on && !(await window.confirmRoomAction("หยุดรับเพลงชั่วคราว? (คิวเดิมยังอยู่)"))) return;
+    if (hostSession !== session) return;
     try {
       await post("/wm/host/accepting", { on });
       toast(on ? "เปิดรับเพลงแล้ว" : "หยุดรับเพลงแล้ว", "ok");
@@ -1053,18 +1065,20 @@
   );
   $("#cClear").onclick = async () => {
     if (!S || !S.queue.length) return;
-    if (!confirm(window.t("ล้างคิวทั้งหมดใช่ไหม?"))) return;
+    const session = hostSession;
+    if (!(await window.confirmRoomAction("ล้างคิวทั้งหมดใช่ไหม?")) || hostSession !== session) return;
     try {
       await post("/wm/host/clear");
       toast("ล้างคิวแล้ว", "ok");
     } catch (_) {}
   };
   $("#cClose").onclick = async () => {
-    if (!confirm(window.t("ปิดห้อง") + " " + ROOM + "?")) return;
-    const sessionToken = token;
+    const session = hostSession;
+    if (!session || !(await window.confirmRoomAction(`${window.t("ปิดห้อง")} ${ROOM}?`)) ||
+        hostSession !== session) return;
     try {
       await post("/wm/admin/close");
-      if (token === sessionToken) showClosed("admin");
+      if (hostSession === session) showClosed("admin");
       if (closed) toast("ปิดห้องแล้ว", "ok");
     } catch (_) {}
   };
@@ -1111,11 +1125,11 @@
   // ---------------------------------------------------------------- //
   // เริ่มทำงาน
   // ---------------------------------------------------------------- //
-  async function loadGuestInvite(sessionToken, retry = true) {
-    if (closed || token !== sessionToken) return;
+  async function loadGuestInvite(session, retry = true) {
+    if (closed || hostSession !== session) return;
     try {
       const { pin, qr } = await post("/wm/host/invite", {}, true);
-      if (closed || token !== sessionToken) return;
+      if (closed || hostSession !== session) return;
       if (!pin || !qr) throw new Error();
       for (const size of ["Big", "Small"]) {
         const image = $("#qr" + size);
@@ -1125,8 +1139,8 @@
         $("#pin" + size).hidden = false;
       }
     } catch (_) {
-      if (closed || token !== sessionToken) return;
-      if (retry) setTimeout(() => loadGuestInvite(sessionToken, false), 1500);
+      if (closed || hostSession !== session) return;
+      if (retry) setTimeout(() => loadGuestInvite(session, false), 1500);
       else toast("โหลดรหัสเข้าห้องไม่สำเร็จ", "err");
     }
   }
@@ -1137,7 +1151,7 @@
     requestScreenWakeLock();
     loadYTApi();
     const url = joinUrl();
-    loadGuestInvite(token);
+    loadGuestInvite(hostSession);
     const ub = $("#urlBig");
     if (ub) ub.textContent = url;
     const us = $("#urlSmall");
@@ -1157,10 +1171,7 @@
 
   if (pathKey === "") {
     openGate("");
-  } else if (token) {
-    verifySession();
   } else {
-    openGate("");
-    $("#pw").focus();
+    verifySession();
   }
 })();

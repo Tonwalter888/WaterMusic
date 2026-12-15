@@ -10,7 +10,7 @@
 </head>
 <body>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<svg class="icon-definitions" width="0" height="0" aria-hidden="true"><defs>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
   <symbol id="i-skip" viewBox="0 0 24 24"><path d="M6 5l9 7-9 7z"/><rect x="16" y="5" width="3" height="14" rx="1"/></symbol>
@@ -31,7 +31,7 @@
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/></symbol>
 </defs></svg>
 
-<div id="startOv">
+<div id="startOv" class="menu-motion">
   <form class="gate" id="gateForm" autocomplete="off">
     <h1 class="brand">Water<b>Music</b></h1>
     <p>อุปกรณ์นี้จะเป็น "จอใหญ่" ทุกคนจะเพิ่มเพลงมาขึ้นที่นี่</p>
@@ -41,7 +41,7 @@
     <button class="btn danger hidden" id="takeBtn">ยึดจอใหญ่ของห้องนี้แทน</button>
     <div class="err" id="gateErr"></div>
     <a class="btn small ghost ghostlink" href="/"><svg class="ic"><use href="#i-home"></use></svg>กลับหน้าแรก</a>
-    <div class="muted" style="font-size:12px;margin-top:12px"><span>ลิงก์สำหรับผู้ฟัง:</span> <span id="gateUrl">…</span></div>
+    <div class="muted gate-link"><span>ลิงก์สำหรับผู้ฟัง:</span> <span id="gateUrl">…</span></div>
   </form>
 </div>
 
@@ -97,7 +97,7 @@
   </aside>
 </main>
 
-<div id="takeoverOv" class="takeover hidden" role="alertdialog" aria-modal="true" aria-labelledby="takeoverMsg">
+<div id="takeoverOv" class="takeover menu-motion" role="alertdialog" aria-modal="true" aria-labelledby="takeoverMsg" inert>
   <div class="takeover-card">
     <div class="takeover-icon"><svg class="ic" viewBox="0 0 24 24"><use href="#i-monitor"></use></svg></div>
     <div class="takeover-msg" id="takeoverMsg">มีคนแย่งจอไป</div>

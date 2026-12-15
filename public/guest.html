@@ -10,7 +10,7 @@
 </head>
 <body>
 
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<svg class="icon-definitions" width="0" height="0" aria-hidden="true"><defs>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
   <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
@@ -41,38 +41,46 @@
       <div class="brand">Water<b>Music</b></div>
       <div class="roomgroup">
         <div class="langsw inline" id="roomSw">
-          <button class="langbtn" type="button" id="roomBtn"><span id="roomNameLbl" translate="no"></span><svg class="ic chev" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></svg></button>
-          <div class="langmenu hidden" id="roomMenu"><div class="roomname" id="roomFullName" translate="no"></div></div>
+          <button class="langbtn" type="button" id="roomBtn" aria-expanded="false" aria-controls="roomMenu"><span id="roomNameLbl" translate="no"></span><svg class="ic chev" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></svg></button>
+          <div class="langmenu menu-motion" id="roomMenu" inert><div class="roomname" id="roomFullName" translate="no"></div></div>
         </div>
         <div class="langsw inline" id="roomActions">
           <button class="langbtn room-options-btn" id="roomOptionsBtn" type="button" aria-label="ตัวเลือกห้อง" aria-expanded="false" aria-controls="roomOptions">
             <svg class="ic solid" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
           </button>
-          <div class="langmenu hidden" id="roomOptions">
-            <button type="button" id="changeLanguage" aria-expanded="false" aria-controls="roomLanguages">
-              <svg class="ic" aria-hidden="true"><use href="#i-globe"></use></svg><span>เปลี่ยนภาษา</span>
-            </button>
-            <div class="room-submenu hidden" id="roomLanguages">
-              <button type="button" data-room-lang="th">
-                <svg class="lang-flag" width="24" height="16" aria-hidden="true"><use href="#i-flag-th"></use></svg><span lang="th">ไทย</span>
-                <svg class="ic lang-check" aria-hidden="true"><use href="#i-check"></use></svg>
+          <div class="langmenu menu-motion" id="roomOptions" inert>
+            <div class="room-option">
+              <button type="button" id="changeLanguage" aria-expanded="false" aria-controls="roomLanguages">
+                <svg class="ic" aria-hidden="true"><use href="#i-globe"></use></svg><span>เปลี่ยนภาษา</span>
               </button>
-              <button type="button" data-room-lang="en">
-                <svg class="lang-flag" width="24" height="16" aria-hidden="true"><use href="#i-flag-en"></use></svg><span lang="en">English</span>
-                <svg class="ic lang-check" aria-hidden="true"><use href="#i-check"></use></svg>
-              </button>
+              <div class="room-option-panel menu-motion" id="roomLanguages" inert>
+                <div class="room-submenu">
+                  <button type="button" data-room-lang="th">
+                    <svg class="lang-flag" width="24" height="16" aria-hidden="true"><use href="#i-flag-th"></use></svg><span lang="th">ไทย</span>
+                    <svg class="ic lang-check" aria-hidden="true"><use href="#i-check"></use></svg>
+                  </button>
+                  <button type="button" data-room-lang="en">
+                    <svg class="lang-flag" width="24" height="16" aria-hidden="true"><use href="#i-flag-en"></use></svg><span lang="en">English</span>
+                    <svg class="ic lang-check" aria-hidden="true"><use href="#i-check"></use></svg>
+                  </button>
+                </div>
+              </div>
             </div>
-            <button type="button" id="changeNickname" aria-expanded="false" aria-controls="nicknameForm">
-              <svg class="ic" aria-hidden="true"><use href="#i-pencil"></use></svg><span>เปลี่ยนชื่อเล่น</span>
-            </button>
-            <form class="room-form room-submenu hidden" id="nicknameForm" autocomplete="off">
-              <label for="newNickname">ชื่อเล่น</label>
-              <input id="newNickname" maxlength="24" required>
-              <button type="submit" id="saveNickname">
-                <svg class="ic" aria-hidden="true"><use href="#i-check"></use></svg><span>บันทึก</span>
+            <div class="room-option">
+              <button type="button" id="changeNickname" aria-expanded="false" aria-controls="nicknameForm">
+                <svg class="ic" aria-hidden="true"><use href="#i-pencil"></use></svg><span>เปลี่ยนชื่อเล่น</span>
               </button>
-              <div class="form-error" id="nicknameError" role="alert"></div>
-            </form>
+              <form class="room-option-panel menu-motion" id="nicknameForm" autocomplete="off" inert>
+                <div class="room-form room-submenu">
+                  <label for="newNickname">ชื่อเล่น</label>
+                  <input id="newNickname" maxlength="24" required>
+                  <button type="submit" id="saveNickname">
+                    <svg class="ic" aria-hidden="true"><use href="#i-check"></use></svg><span>บันทึก</span>
+                  </button>
+                  <div class="form-error" id="nicknameError" role="alert"></div>
+                </div>
+              </form>
+            </div>
             <button type="button" id="btnLeaveRoom">
               <svg class="ic" aria-hidden="true"><use href="#i-exit"></use></svg><span>ออกจากห้อง</span>
             </button>
@@ -157,8 +165,8 @@
   </div>
 </section>
 
-<button class="corner left hidden" id="adminBtn"><svg class="ic"><use href="#i-user"></use></svg>ผู้ดูแล</button>
-<form class="miniForm left hidden" id="adminForm" autocomplete="off">
+<button class="corner left hidden" id="adminBtn" type="button" aria-expanded="false" aria-controls="adminForm"><svg class="ic"><use href="#i-user"></use></svg>ผู้ดูแล</button>
+<form class="miniForm left menu-motion" id="adminForm" autocomplete="off" inert>
   <input id="adminPw" type="password" placeholder="รหัสห้อง">
   <button class="btn small"><svg class="ic"><use href="#i-enter"></use></svg>เข้า</button>
 </form>

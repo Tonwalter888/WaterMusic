@@ -51,15 +51,27 @@
   };
 
   // ปุ่มมุมจอ "จอใหญ่" -> ไปที่ /host/<key>
-  $("#hostBtn").onclick = () => {
-    const form = $("#hostForm");
-    form.classList.toggle("hidden");
-    if (!form.classList.contains("hidden")) {
+  const hostBtn = $("#hostBtn");
+  const hostForm = $("#hostForm");
+  function showHostForm(open) {
+    hostForm.toggleAttribute("inert", !open);
+    hostBtn.setAttribute("aria-expanded", String(open));
+  }
+  hostBtn.onclick = () => {
+    const open = hostForm.hasAttribute("inert");
+    showHostForm(open);
+    if (open) {
       $("#hostKey").value = $("#joinKey").value || store.get("wm.lastRoom") || "";
       $("#hostKey").focus();
     }
   };
-  $("#hostForm").onsubmit = (e) => {
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !hostForm.hasAttribute("inert")) {
+      showHostForm(false);
+      hostBtn.focus();
+    }
+  });
+  hostForm.onsubmit = (e) => {
     e.preventDefault();
     const key = cleanName($("#hostKey").value);
     if (!key) return $("#hostKey").focus();
