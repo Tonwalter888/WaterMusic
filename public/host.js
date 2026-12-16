@@ -810,6 +810,7 @@
       return;
     }
     if (!currentPlayerReady()) return;
+    syncVolumeFromPlayer();   // ตามค่าเสียงที่ผู้ใช้ปรับจาก YouTube ให้ทัน
     try {
       const st = player.getPlayerState();
       const playing = st === YT.PlayerState.PLAYING || (hasPlayed && st === YT.PlayerState.BUFFERING);
@@ -879,11 +880,46 @@
     } catch (_) {}
   }, 1500);
 
-  function setVolume(v) {
-    volume = Math.max(0, Math.min(100, v));
+  // ---- เสียง ----
+  // ปุ่ม +/- ของแอปต้องเริ่มจาก "ระดับเสียงจริงของ YouTube" เสมอ เพราะผู้ใช้อาจปรับเสียง
+  // หรือกด mute จากตัวควบคุมของ YouTube เอง ค่าที่แอปจำไว้จึงใช้เป็นฐานไม่ได้
+  function apiPlayer() {
+    return player && typeof player.getVolume === "function" ? player : null;
+  }
+
+  function clampVolume(value) {
+    return Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
+  }
+
+  function syncVolumeFromPlayer() {
+    const yt = apiPlayer();
+    if (!yt) return volume;
+    try {
+      if (yt.isMuted()) return volume;   // getVolume() คืน 0 ระหว่าง mute — คงค่าเดิมไว้เป็นฐาน
+      const actual = Number(yt.getVolume());
+      if (Number.isFinite(actual)) {
+        volume = clampVolume(actual);
+        store.set("wm.vol", String(volume));
+      }
+    } catch (_) {}
+    return volume;
+  }
+
+  function setVolume(value) {
+    volume = clampVolume(value);
     store.set("wm.vol", String(volume));
-    try { if (playerReady) player.setVolume(volume); } catch (_) {}
+    const yt = apiPlayer();
+    if (yt) {
+      try {
+        if (volume > 0 && yt.isMuted() && !mutedForPause) yt.unMute();
+        yt.setVolume(volume);
+      } catch (_) {}
+    }
     toast(window.t("ความดัง") + " " + volume + "%");
+  }
+
+  function adjustVolume(delta) {
+    setVolume(syncVolumeFromPlayer() + delta);
   }
 
   function togglePlay() {
@@ -930,8 +966,8 @@
     const a = S.cmd.action;
     if (a === "toggle") togglePlay();
     else if (a === "restart") restart();
-    else if (a === "volup") setVolume(volume + 10);
-    else if (a === "voldown") setVolume(volume - 10);
+    else if (a === "volup") adjustVolume(10);
+    else if (a === "voldown") adjustVolume(-10);
     else if (a === "fullscreen") toggleFullscreen();
   }
 
@@ -947,8 +983,8 @@
     } catch (_) {}
   };
   $("#cRestart").onclick = restart;
-  $("#cVolUp").onclick = () => setVolume(volume + 10);
-  $("#cVolDown").onclick = () => setVolume(volume - 10);
+  $("#cVolUp").onclick = () => adjustVolume(10);
+  $("#cVolDown").onclick = () => adjustVolume(-10);
   // ---- เต็มจอ: เข้า/ออกได้จากปุ่มเราเสมอ (ป้ายสลับตามสถานะจริง รวม F11) ----
   let lastFsState = null;
   function fsElement() {
