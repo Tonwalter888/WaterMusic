@@ -142,7 +142,10 @@ def _load_cipher(suffix: str, create: bool = True) -> Fernet:
                 pass
         _sync_directory(state_dir)
         key = key_file.read_bytes()
-    if key_file.stat().st_mode & 0o077:
+    # Windows uses ACLs for file access and Python's st_mode does not expose
+    # Unix group/other permission bits there. Keep the strict mode-bit check
+    # on POSIX, and let the Windows filesystem ACL enforce access on Windows.
+    if os.name != "nt" and key_file.stat().st_mode & 0o077:
         raise PermissionError(f"WaterMusic key permissions must be private: {key_file}")
     return Fernet(key)
 
