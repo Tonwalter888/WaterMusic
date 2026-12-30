@@ -15,6 +15,14 @@ from concurrent.futures import wait
 
 _RUNTIME = None
 
+# Recording matches are safe to reuse for the same YouTube video, but this
+# cache stays local and bounded because catalog metadata can be corrected.
+_ISRC_CACHE_LOCK = threading.Lock()
+_ISRC_CACHE = {}
+_ISRC_CACHE_LIMIT = 100
+_ISRC_HIT_TTL = 6 * 60 * 60
+_ISRC_MISS_TTL = 5 * 60
+
 def configure(runtime):
     """Bind this service to the active server module and its shared state."""
     global _RUNTIME
@@ -522,6 +530,79 @@ def _lyrics_artist_matches_track(track: dict, actual: str) -> bool:
     return any(_lyrics_artist_matches(name, actual) for name in _lyrics_credit_artists(track))
 
 
+def _lyrics_normalize_isrc(value) -> str:
+    value = re.sub(r"[^A-Za-z0-9]", "", str(value or "")).upper()
+    return value if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{3}\d{7}", value) else ""
+
+
+def _lyrics_safe_document_url(value: str) -> str:
+    if not isinstance(value, str) or not value.startswith("https://"):
+        return ""
+    parsed = urllib.parse.urlparse(value)
+    if parsed.hostname not in {"lrc.red", "lyrics-storage.binimum.org"}:
+        return ""
+    return value
+
+
+def _lyrics_identify_isrc(track: dict) -> dict | None:
+    """Resolve a recording through BiniLyrics before querying ISRC-aware sources."""
+    supplied = _lyrics_normalize_isrc(track.get("_lyrics_isrc") or track.get("isrc"))
+    if supplied:
+        return {
+            "isrc": supplied,
+            "lyricsUrl": _lyrics_safe_document_url(track.get("_lyrics_lyrics_url") or track.get("lyricsUrl")),
+        }
+    if track.get("_lyrics_isrc_resolved"):
+        return None
+
+    cache_key = str(track.get("videoId") or _lyrics_cache_key(track))
+    now = time.time()
+    with _ISRC_CACHE_LOCK:
+        cached = _ISRC_CACHE.get(cache_key)
+        if cached and now - cached[0] < (_ISRC_HIT_TTL if cached[1] else _ISRC_MISS_TTL):
+            return dict(cached[1]) if cached[1] else None
+
+    queries = _lyrics_query_variants(track)
+    if not queries:
+        return None
+    try:
+        data = json.loads(_lyrics_http(
+            "https://lyrics-api.binimum.org/getLyrics?" + urllib.parse.urlencode({"q": queries[0]}),
+            timeout=2.5,
+        ))
+    except Exception:
+        return None
+
+    results = data.get("results") if isinstance(data, dict) else None
+    title, _artist = _lyrics_metadata(track)
+    ranked = []
+    for item in results if isinstance(results, list) else []:
+        if not isinstance(item, dict):
+            continue
+        isrc = _lyrics_normalize_isrc(item.get("isrc"))
+        item_title = str(item.get("track_name") or "")
+        item_artist = str(item.get("artist_name") or "")
+        if not isrc or not _lyrics_title_matches(title, item_title):
+            continue
+        artist_match = _lyrics_artist_matches_track(track, item_artist)
+        delta = _lyrics_duration_delta(item, track.get("duration"))
+        # A miss is preferable to resolving a nearby recording with different lyrics.
+        if not artist_match and (delta is None or delta > 3):
+            continue
+        if delta is not None and delta > 3:
+            continue
+        url = _lyrics_safe_document_url(item.get("lyricsUrl") or "")
+        ranked.append((artist_match, -(delta or 0), {"isrc": isrc, "lyricsUrl": url}))
+
+    identity = max(ranked, key=lambda row: (row[0], row[1]), default=(False, 0, None))[2]
+    with _ISRC_CACHE_LOCK:
+        if len(_ISRC_CACHE) >= _ISRC_CACHE_LIMIT:
+            oldest = min(_ISRC_CACHE, key=lambda key: _ISRC_CACHE[key][0])
+            _ISRC_CACHE.pop(oldest, None)
+        _ISRC_CACHE[cache_key] = (now, dict(identity) if identity else None)
+    return dict(identity) if identity else None
+
+
 def _lyrics_unison(track: dict):
     video_id = track.get("videoId", "")
     base = "https://unison.betterlyrics.org/lyrics?"
@@ -580,6 +661,18 @@ def _lyrics_betterlyrics(track: dict):
 
 def _lyrics_lrc_red(track: dict):
     title, artist = _lyrics_metadata(track)
+    identity = _lyrics_identify_isrc(track)
+    if identity:
+        isrc = identity["isrc"]
+        href = "https://lrc.red/s/" + urllib.parse.quote(isrc, safe="")
+        try:
+            raw = _lyrics_http(href + ".ttml", timeout=4.0)
+            lines = _lyrics_ttml(raw) or _lyrics_lrc(raw)
+            if lines:
+                return _lyrics_result(lines, "lrc.red", href, synced=True, quality=3,
+                                      match="isrc", duration=track.get("duration"))
+        except Exception:
+            pass
     all_hits = []
 
     # The metadata match endpoint is more reliable than a free-text search when
@@ -656,6 +749,28 @@ def _lyrics_lrc_red(track: dict):
 
 def _lyrics_binimum(track: dict):
     """Fallback through BiniLyrics' metadata index and its TTML storage URL."""
+    identity = _lyrics_identify_isrc(track)
+    if identity:
+        isrc = identity["isrc"]
+        urls = [identity.get("lyricsUrl")]
+        urls.extend((
+            "https://lyrics-storage.binimum.org/" + urllib.parse.quote(isrc, safe="") + ".ttml",
+            "https://lrc.red/s/" + urllib.parse.quote(isrc, safe="") + ".ttml",
+        ))
+        for url in dict.fromkeys(_lyrics_safe_document_url(value) for value in urls if value):
+            if not url:
+                continue
+            try:
+                raw = _lyrics_http(url, timeout=4.0)
+            except Exception:
+                continue
+            ttml_lines = _lyrics_ttml(raw)
+            lines = ttml_lines or _lyrics_lrc(raw)
+            if lines:
+                return _lyrics_result(lines, "BiniLyrics", url, synced=True,
+                                      quality=4 if ttml_lines else 3,
+                                      match="isrc", duration=track.get("duration"))
+
     queries = _lyrics_query_variants(track)
     if not queries:
         return None
@@ -731,6 +846,9 @@ def _lyrics_lyricsplus(track: dict):
     title, artist = _lyrics_metadata(track)
     params = {"title": title, "artist": artist,
               "duration": str(int(track.get("duration") or 0))}
+    isrc = _lyrics_normalize_isrc(track.get("_lyrics_isrc") or track.get("isrc"))
+    if isrc:
+        params["isrc"] = isrc
     raw = _lyrics_http("https://lyricsplus.binimum.org/v2/lyrics/get?" + urllib.parse.urlencode(params),
                        headers={"X-Client-Package": "WaterMusic <https://github.com/Tonwalter888/WaterMusic>"})
     try:
@@ -1032,7 +1150,7 @@ def _lyrics_rank(item, track):
              if isinstance(r.get("time"), (int, float)) and math.isfinite(r["time"])]
     covered = bool(times and (not expected or max(times) >= expected * 0.5))
     return (
-        bool(item.get("synced")), item.get("match") == "video", fit, covered,
+        bool(item.get("synced")), item.get("match") == "video", item.get("match") == "isrc", fit, covered,
         item.get("match") == "exact", item.get("quality", 1), min(len(lines), 250),
         -delta if delta is not None else float("-inf"),
     )
@@ -1106,12 +1224,19 @@ def find_lyrics_candidates(track: dict, *, full=False):
         if cached and now - cached[0] < cached_ttl:
             return cached[1]
 
+    identity = _lyrics_identify_isrc(track)
+    provider_track = dict(track)
+    provider_track["_lyrics_isrc_resolved"] = True
+    if identity:
+        provider_track["_lyrics_isrc"] = identity["isrc"]
+        provider_track["_lyrics_lyrics_url"] = identity.get("lyricsUrl") or ""
+
     providers = tuple(
         (_lyrics_liriqo_full if full and source_key == "liriqo" else provider, source_key)
         for provider, source_key in LYRICS_PROVIDERS
     )
     futures = {
-        runtime().LYRICS_CANDIDATES_POOL.submit(provider, track): (provider, source_key)
+        runtime().LYRICS_CANDIDATES_POOL.submit(provider, provider_track): (provider, source_key)
         for provider, source_key in providers
     }
     done, pending = wait(futures, timeout=5.5)
@@ -1148,7 +1273,7 @@ def find_lyrics_candidates(track: dict, *, full=False):
     # The host can retry briefly and pick up a result without restarting every source.
     for future in pending:
         provider, source_key = futures[future]
-        def on_done(completed, key=cache_key, run_id=lookup_id, item=dict(track),
+        def on_done(completed, key=cache_key, run_id=lookup_id, item=dict(provider_track),
                     source=source_key, fn=provider):
             _finish_lyrics_provider(key, run_id, item, source, fn, completed)
         future.add_done_callback(on_done)
