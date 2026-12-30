@@ -23,6 +23,7 @@ A Music Shooter-style collaborative music system: display the **main screen** on
 | **Admin remote control** | Pause/play, skip, restart, volume, reorder, limit songs per listener, clear, close the room — from any device |
 | **Live sync** | Server-Sent Events push queue/playback state to every screen in real time |
 | **Auto-advance** | Plays the queue in order; skips unplayable videos automatically |
+| **Karaoke lyrics** | Looks up synchronized lyrics from multiple catalogs, displays them over the host video, and links the source. See [provider and attribution notes](docs/lyrics-providers.md). |
 | **Security** | Encrypted room storage and QR invitations, salted scrypt passwords, role-specific HttpOnly cookies, and rate-limited sign-in |
 | **Multilingual UI** | Thai / English, switchable in-app (auto-translated) |
 
@@ -122,6 +123,7 @@ authenticate on its own.
 
 - `GET  /wm/qr.svg?data=…` — QR code (SVG)
 - `GET  /wm/search?room=…&q=…` — YouTube search results for joined listeners
+- `GET  /wm/lyrics?room=…&hostSession=…` — synchronized lyrics for the current track (Host only); add `sources=1` to request provider candidates
 - `POST /wm/guest/join` `{room, nickname, pin | invite}` — join and receive a guest session cookie
 - `POST /wm/guest/nickname` `{room, nickname}` / `POST /wm/guest/leave` `{room}` — manage the guest session
 - `GET  /wm/room?room=…` — room state (401 = join required, 404 = not found, 410 = closed)
@@ -141,6 +143,9 @@ authenticate on its own.
 ```
 WaterMusic/
 ├── server.py           # stdlib HTTP server: rooms, queue, admin, SSE, YouTube search, QR
+├── lyrics_service.py   # multilingual synchronized lyrics lookup and parsing
+├── docs/
+│   └── lyrics-providers.md
 ├── rooms.json          # encrypted runtime state (auto-created, permission 0600)
 ├── requirements.txt
 ├── README.md
@@ -190,6 +195,7 @@ Released under the [GNU General Public License v3.0](./LICENSE) (SPDX: `GPL-3.0-
 | **รีโมทผู้ดูแล (admin)** | หยุด/เล่น, ข้าม, เริ่มใหม่, เสียง, จัดลำดับ, จำกัดเพลงต่อคน, ล้างคิว, ปิดห้อง — สั่งได้จากทุกเครื่อง |
 | **ซิงก์สด** | ใช้ Server-Sent Events กระจายสถานะคิว/เพลงไปทุกหน้าจอแบบเรียลไทม์ |
 | **เล่นอัตโนมัติ** | เล่นตามลำดับคิว ข้ามเพลงที่เล่นไม่ได้อัตโนมัติ |
+| **เนื้อเพลงคาราโอเกะ** | ค้นเนื้อเพลงที่ซิงก์จากหลายแหล่ง แสดงบนวิดีโอจอใหญ่ และลิงก์เครดิตแหล่งที่มา ดู [คู่มือแหล่งข้อมูลและเครดิต](docs/lyrics-providers.md) |
 | **ความปลอดภัย** | เข้ารหัสไฟล์ห้องและคำเชิญ QR, แฮชรหัสผ่านด้วย salt + scrypt, แยกคุกกี้ HttpOnly ตามบทบาท และจำกัดการลองรหัส |
 | **2 ภาษา** | ไทย/อังกฤษ สลับได้ในแอป (แปลอัตโนมัติ) |
 
@@ -282,6 +288,7 @@ music.example.com {
 
 - `GET  /wm/qr.svg?data=…` — สร้าง QR code (SVG)
 - `GET  /wm/search?room=…&q=…` — ผลค้นหาเพลงจาก YouTube สำหรับผู้ฟังที่เข้าห้องแล้ว
+- `GET  /wm/lyrics?room=…&hostSession=…` — เนื้อเพลงที่ซิงก์กับเพลงปัจจุบัน (เฉพาะ Host); เพิ่ม `sources=1` เพื่อขอรายการจากผู้ให้บริการ
 - `POST /wm/guest/join` `{room, nickname, pin | invite}` — เข้าห้องและรับคุกกี้ผู้ฟัง
 - `POST /wm/guest/nickname` `{room, nickname}` / `POST /wm/guest/leave` `{room}` — จัดการเซสชันผู้ฟัง
 - `GET  /wm/room?room=…` — สถานะห้อง (401 = ต้องเข้าห้องก่อน, 404 = ไม่พบ, 410 = ปิดแล้ว)
@@ -301,6 +308,9 @@ music.example.com {
 ```
 WaterMusic/
 ├── server.py           # เซิร์ฟเวอร์ Python (stdlib): ห้อง, คิว, ผู้ดูแล, SSE, ค้นหา YouTube, QR
+├── lyrics_service.py   # ค้นหาและแปลงเนื้อเพลงหลายภาษาแบบซิงก์
+├── docs/
+│   └── lyrics-providers.md
 ├── rooms.json          # สถานะเข้ารหัส (สร้างอัตโนมัติ สิทธิ์ 0600)
 ├── requirements.txt
 ├── README.md
