@@ -12,6 +12,7 @@ from lyrics_service import (
     _lyrics_lrclib,
     _lyrics_result,
     _lyrics_rank,
+    _lyrics_safe_document_url,
     _lyrics_title_matches,
     _lyrics_ttml,
     _lyrics_unison,
@@ -85,17 +86,38 @@ class LyricsMatchingTests(unittest.TestCase):
                 cached = _lyrics_identify_isrc(track)
             self.assertEqual(identity["isrc"], "USRC17607839")
             self.assertEqual(identity["lyricsUrl"], "https://lrc.red/s/USRC17607839.ttml")
+            self.assertEqual(cached, identity)
             http.assert_called_once()
 
-    def test_isrc_aware_providers_fetch_by_recording_id(self):
+    def test_isrc_document_url_only_allows_expected_https_hosts(self):
+        self.assertEqual(
+            _lyrics_safe_document_url("https://lrc.red/s/USRC17607839.ttml"),
+            "https://lrc.red/s/USRC17607839.ttml",
+        )
+        self.assertEqual(_lyrics_safe_document_url("http://lrc.red/s/song.ttml"), "")
+        self.assertEqual(_lyrics_safe_document_url("https://lrc.red.attacker.test/song.ttml"), "")
+        self.assertEqual(_lyrics_safe_document_url("https://user@lrc.red/song.ttml"), "")
+
+    def test_isrc_aware_provider_fetches_by_recording_id(self):
         track = {"videoId": "abcdefghijk", "title": "Artist A - Blue", "author": "Artist A",
                  "duration": 240, "_lyrics_isrc": "USRC17607839", "_lyrics_isrc_resolved": True}
         raw = "[00:01.00]Exact recording line"
         with patch("lyrics_service._lyrics_http", return_value=raw) as http:
-            red = _lyrics_lrc_red(track)
-        self.assertEqual(red["match"], "isrc")
-        self.assertEqual(red["sourceUrl"], "https://lrc.red/s/USRC17607839")
+            result = _lyrics_lrc_red(track)
+        self.assertEqual(result["match"], "isrc")
+        self.assertEqual(result["sourceUrl"], "https://lrc.red/s/USRC17607839")
         self.assertIn("USRC17607839.ttml", http.call_args.args[0])
+
+    def test_binimum_uses_identified_document_without_searching_again(self):
+        track = {"videoId": "abcdefghijk", "title": "Artist A - Blue", "author": "Artist A",
+                 "duration": 240, "_lyrics_isrc": "USRC17607839", "_lyrics_isrc_resolved": True,
+                 "_lyrics_lyrics_url": "https://lrc.red/s/USRC17607839.ttml"}
+        raw = '<tt xmlns="http://www.w3.org/ns/ttml"><body><p begin="00:00:01.0">Exact line</p></body></tt>'
+        with patch("lyrics_service._lyrics_http", return_value=raw) as http:
+            result = _lyrics_binimum(track)
+        self.assertEqual(result["match"], "isrc")
+        self.assertEqual(result["sourceUrl"], "https://lrc.red/s/USRC17607839.ttml")
+        http.assert_called_once()
 
     def test_lrclib_rejects_wrong_title_even_when_artist_and_duration_match(self):
         wrong_song = {

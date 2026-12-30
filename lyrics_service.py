@@ -538,8 +538,12 @@ def _lyrics_normalize_isrc(value) -> str:
 def _lyrics_safe_document_url(value: str) -> str:
     if not isinstance(value, str) or not value.startswith("https://"):
         return ""
-    parsed = urllib.parse.urlparse(value)
-    if parsed.hostname not in {"lrc.red", "lyrics-storage.binimum.org"}:
+    try:
+        parsed = urllib.parse.urlparse(value)
+        if (parsed.hostname not in {"lrc.red", "lyrics-storage.binimum.org"}
+                or parsed.username or parsed.password or parsed.port not in (None, 443)):
+            return ""
+    except ValueError:
         return ""
     return value
 
