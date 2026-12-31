@@ -124,6 +124,21 @@ img { border-radius: 12px; }
 .tools button.play { color: var(--accent-2); }
 .tools button.rm { color: var(--danger); }
 .tools button:disabled { filter: brightness(0.65); cursor: default; }
+.tools-group {
+  display: inline-flex; align-items: stretch; flex-wrap: nowrap;
+  background: rgba(16, 48, 107, 0.55); border: 1px solid var(--line);
+  border-radius: 8px; overflow: hidden;
+}
+.tools-group button {
+  position: relative; background: transparent; border: 0; border-radius: 0;
+}
+.tools-group button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
+.tools-group button:active:not(:disabled) { transform: none; background: rgba(255, 255, 255, 0.1); filter: brightness(1.08); }
+.tools-group button + button::before {
+  content: ""; position: absolute; left: 0; top: 50%;
+  width: 1px; height: 55%; transform: translateY(-50%);
+  background: rgba(148, 163, 184, 0.45); pointer-events: none;
+}
 
 /* คิวเพลง "Up next": กรอบใหญ่กรอบเดียว คั่นเส้นบาง รวมบล็อกเพลงของคุณที่ติดกัน */
 #queue.has-items {

@@ -602,12 +602,12 @@
         ? S.queue.map((it, i) =>
             songRow(
               it,
-              `<div class="tools">
+              `<div class="tools"><div class="tools-group">
                 <button class="play" data-play="${esc(it.id)}"><svg class="ic solid"><use href="#i-play"></use></svg><span>เล่น</span></button>
                 <button data-move="up" data-id="${esc(it.id)}" ${i === 0 ? "disabled" : ""}><svg class="ic"><use href="#i-up"></use></svg><span>ขึ้น</span></button>
                 <button data-move="down" data-id="${esc(it.id)}" ${i === S.queue.length - 1 ? "disabled" : ""}><svg class="ic"><use href="#i-down"></use></svg><span>ลง</span></button>
                 <button class="rm" data-remove="${esc(it.id)}"><svg class="ic"><use href="#i-trash"></use></svg><span>ลบ</span></button>
-              </div>`,
+              </div></div>`,
               i + 1
             )).join("")
         : '<div class="empty muted">ยังไม่มีเพลง  ให้ทุกคนเพิ่มเพลงเข้ามา</div>';
@@ -675,7 +675,7 @@
   let apiRequested = false, apiRequestedAt = 0, fbTimer = null, plainStart = 0;
   let skipToastAt = 0, lastSkipSeen = null, stuckSince = 0, errRetries = 0, endedNudgeAt = 0;
   let playbackIntent = null, hasPlayed = false, awaitingPause = false;
-  let mutedForPause = false, autoMuted = false, hasUserGesture = false, plainOffset = 0, pendingSeek = 0;
+  let mutedForPause = false, autoMuted = false, hasUserGesture = false, plainOffset = 0, pendingSeek = 0, ignorePauseUntil = 0;
   let lastPosSent = 0, lastPosSentAt = 0;
   const appleDevice = /\b(?:iPhone|iPad|iPod|Macintosh)\b/.test(navigator.userAgent);
 
@@ -724,6 +724,7 @@
     hasPlayed = false;
     awaitingPause = false;
     pendingSeek = 0;
+    ignorePauseUntil = 0;
     lastPosSentAt = 0;
     stuckSince = 0;
     errRetries = 0;
@@ -996,12 +997,17 @@
             if (pendingSeek > 0) {
               const targetSeek = pendingSeek;
               pendingSeek = 0;
+              ignorePauseUntil = Date.now() + 2000;
               try { player.seekTo(targetSeek, true); } catch (_) {}
             }
             reportPlayback({ pos: currentPosition() });
             if (!autoMuted) removeTapToPlay();
           } else if (e.data === YT.PlayerState.PAUSED) {
             awaitingPause = false;
+            if (wantsPlayback() && hasPlayed && Date.now() < ignorePauseUntil) {
+              try { player.playVideo(); } catch (_) {}
+              return;
+            }
             // Treat a pause after real playback as a control, including YouTube's own button.
             if (wantsPlayback() && hasPlayed) {
               muteForPause();
@@ -1232,7 +1238,10 @@
     hasPlayed = false;
     awaitingPause = false;
     try {
-      if (fromStart) player.seekTo(0, true);
+      if (fromStart) {
+        ignorePauseUntil = Date.now() + 1500;
+        player.seekTo(0, true);
+      }
       autoMuted = false;
       restorePauseSound();
       try { player.unMute(); player.setVolume(volume); } catch (_) {}

@@ -84,7 +84,7 @@
     "ค้นหาชื่อเพลงบน YouTube แล้วเลือกผลลัพธ์ที่ต้องการ": "Search YouTube by song title, then choose a result.",
     "เพลงจะเล่นตามลำดับที่เพิ่มเข้าคิว": "Songs play in the order they’re added.",
     "ผู้ดูแลปิดรับเพลงชั่วคราว": "Admin stopped accepting songs temporarily",
-    "วิดีโอที่ไม่ใช่เพลงจะเล่นไม่ได้": "Non-music videos cannot be played.",
+    "วิดีโอที่จำกัดอายุและวิดีโอที่ไม่ใช่เพลงจะเล่นไม่ได้": "Age-restricted and non-music videos cannot be played.",
     "วิธีเพิ่มเพลง": "How to add songs",
     "ค้นหาเพลง": "Search the song",
     "ค้นหาเพลงในแอป YouTube": "Search in the YouTube app",

@@ -341,11 +341,12 @@
         };
         S.queue.forEach((it, i) => {
           const extra = isStaff
-            ? `<div class="tools">
+            ? `<div class="tools"><div class="tools-group">
                 <button class="play" data-play="${esc(it.id)}"><svg class="ic solid"><use href="#i-play"></use></svg><span>เล่น</span></button>
                 <button data-move="up" data-id="${esc(it.id)}" ${i === 0 ? "disabled" : ""}><svg class="ic"><use href="#i-up"></use></svg><span>ขึ้น</span></button>
                 <button data-move="down" data-id="${esc(it.id)}" ${i === S.queue.length - 1 ? "disabled" : ""}><svg class="ic"><use href="#i-down"></use></svg><span>ลง</span></button>
-                <button class="rm" data-remove="${esc(it.id)}"><svg class="ic"><use href="#i-trash"></use></svg><span>ลบ</span></button></div>`
+                <button class="rm" data-remove="${esc(it.id)}"><svg class="ic"><use href="#i-trash"></use></svg><span>ลบ</span></button>
+              </div></div>`
             : it.mine
               ? `<div class="tools"><button class="btn small danger" data-remove="${esc(it.id)}"><svg class="ic"><use href="#i-trash"></use></svg><span>ลบ</span></button></div>`
               : "";
