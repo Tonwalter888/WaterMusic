@@ -114,7 +114,7 @@
     "ทำรายการไม่สำเร็จ": "Action failed",
 
     // หน้าจอใหญ่
-    'อุปกรณ์นี้จะเป็น "จอใหญ่" ทุกคนจะเพิ่มเพลงมาขึ้นที่นี่': "This device becomes the big screen, everyone adds songs to it.",
+    'อุปกรณ์นี้จะเป็น "จอใหญ่" ทุกคนจะเพิ่มเพลงมาขึ้นที่นี่': "This device becomes the big screen, everyone adds songs to it",
     "เปิดห้อง": "Open room",
     "เปิดห้องใหม่": "Open a new room",
     "สามารถเพิ่มเพลงได้ที่": "Add songs at",
@@ -123,7 +123,7 @@
     "สแกนเพื่อเพิ่มเพลง": "Scan to add songs",
     "ชื่อห้อง:": "Room:",
     "ยังไม่มีเพลง": "Nothing playing",
-    "ยังไม่มีเพลง  ให้ทุกคนเพิ่มเพลงเข้ามา": "No songs yet, let everyone add some.",
+    "ยังไม่มีเพลง  ให้ทุกคนเพิ่มเพลงเข้ามา": "No songs yet, let everyone add some",
     "แตะเพื่อเล่น": "Tap to play",
     "แตะเพื่อเปิดเสียง": "Tap to unmute",
     "กำลังลองเล่นอีกครั้ง": "Trying to play again",
