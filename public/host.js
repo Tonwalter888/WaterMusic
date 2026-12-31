@@ -4,7 +4,25 @@
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
+    remove(k) { try { localStorage.removeItem(k); } catch (_) {} },
   };
+  const nickKey = (room) => "wm.nick." + room;
+  function readSavedNick(room) {
+    if (!room) return null;
+    try {
+      const parsed = JSON.parse(store.get(nickKey(room)) || "null");
+      if (parsed && typeof parsed.roomId === "string" && typeof parsed.nickname === "string") return parsed;
+    } catch (_) {}
+    return null;
+  }
+  function saveNick(room, roomId, nick) {
+    if (!room || !roomId || !nick) return;
+    store.set(nickKey(room), JSON.stringify({ roomId, nickname: nick }));
+  }
+  function clearSavedNick(room) {
+    if (!room) return;
+    store.remove(nickKey(room));
+  }
 
   const segs = location.pathname.split("/").filter(Boolean);
   const hostIdx = segs.indexOf("host");
@@ -15,11 +33,25 @@
   let claimPending = false;
   let hostSessionEstablished = false; // เคยยืนยันตัวเป็น host สำเร็จในรอบนี้ — ใช้จำแนก "โดนแย่ง" จาก "token โทรม"
   let volume = parseInt(store.get("wm.vol") || "100", 10) || 100;
-  let lastNowId = null, lastCmdSeq = null;
+  let lastNowId = null, lastCmdSeq = null, lastQueueKey = "";
 
   const joinUrl = () => location.origin + "/r/" + encodeURIComponent(ROOM);
   // ชื่อห้อง case-sensitive: เก็บตามที่พิมพ์ (ตัดเฉพาะยาวเกิน 40)
   const cleanName = (v) => (v || "").trim().slice(0, 40);
+  const validRoomName = (v) => /^[A-Za-z0-9]{1,40}$/.test(cleanName(v));
+  function sanitizeRoomNameInput(input) {
+    const value = input.value;
+    const filtered = value.replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
+    if (filtered === value) return;
+    const caret = input.selectionStart ?? value.length;
+    const position = value.slice(0, caret).replace(/[^A-Za-z0-9]/g, "").length;
+    input.value = filtered;
+    input.setSelectionRange(Math.min(position, filtered.length), Math.min(position, filtered.length));
+  }
+  function restrictRoomNameInput(input) {
+    input.addEventListener("input", () => sanitizeRoomNameInput(input));
+    sanitizeRoomNameInput(input);
+  }
 
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -64,6 +96,25 @@
   }
 
   function gateError(msg) { $("#gateErr").textContent = window.t(msg || ""); }
+  function showTakeoverPrompt(show) { $("#hostTakeover").classList.toggle("hidden", !show); }
+
+  function silentReplace() {
+    // แท็บใหม่จากเครื่องเดิมยึดจอต่อแล้ว: หยุดเล่นและกลับหน้าแรกเงียบ ๆ ไม่มี error/แจ้งเตือน
+    if (closed) return;
+    closed = true;
+    started = false;
+    closeSongLimitDialog();
+    window.cancelRoomConfirmation();
+    releaseScreenWakeLock();
+    clearTimeout(reconnectTimer);
+    if (es) { try { es.close(); } catch (_) {} }
+    es = null;
+    hostSession = "";
+    try { if (playerReady && player && player.stopVideo) player.stopVideo(); } catch (_) {}
+    restorePauseSound();
+    try { if (player && player.destroy) player.destroy(); } catch (_) {}
+    location.replace("/");
+  }
 
   async function post(path, body, quiet) {
     const session = hostSession;
@@ -73,9 +124,13 @@
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
+      if (started && session === hostSession && j.code === "host_replaced") {
+        silentReplace();
+        throw new Error("");
+      }
       const status = j.code === "staff_required" ? 401 : r.status;
       const sessionGone = started && (status === 401 || status === 410 || j.code === "room_missing");
-      if (sessionGone) handleHostSessionStatus(status, j.reason, session).catch(() => {});
+      if (sessionGone) handleHostSessionStatus(status, j.reason, session, j.code).catch(() => {});
       if (!quiet && !sessionGone && session === hostSession) toast(j.error || "เกิดข้อผิดพลาด", "err");
       throw new Error(j.error || "เกิดข้อผิดพลาด");
     }
@@ -84,24 +139,158 @@
   const report = (body) => post("/wm/host/pos", body, true).catch(() => {});
 
   // ---------------------------------------------------------------- //
-  // ประตูเข้า: ยึดอุปกรณ์นี้เป็นจอใหญ่
+  // ประตูเข้า: การ์ด 2 ใบ + ฟอร์มชุดเดียวกับหน้าแรก
   // ---------------------------------------------------------------- //
+  const deck = $("#entryDeck");
+  const entryPanels = {
+    cards: deck.querySelector('[data-panel="cards"]'),
+    listener: deck.querySelector('[data-panel="listener"]'),
+    host: deck.querySelector('[data-panel="host"]'),
+  };
+  function clearGateErrors() {
+    gateError("");
+    showTakeoverPrompt(false);
+    $("#listenerError").textContent = "";
+    $("#gateNotice").textContent = "";
+  }
+  function showEntryView(view, focus = true) {
+    deck.dataset.view = view;
+    deck.scrollLeft = 0;
+    Object.entries(entryPanels).forEach(([name, el]) => {
+      el.toggleAttribute("inert", name !== view);
+    });
+    clearGateErrors();
+    if (!focus) return;
+    const focusOpts = { preventScroll: true };
+    setTimeout(() => {
+      if (deck.dataset.view !== view) return;
+      deck.scrollLeft = 0;
+      if (view === "host") {
+        if (!$("#pwKey").value) $("#pwKey").focus(focusOpts);
+        else $("#pw").focus(focusOpts);
+      } else if (view === "listener") {
+        if (!$("#joinRoom").value) $("#joinRoom").focus(focusOpts);
+        else if (!$("#joinPin").value) $("#joinPin").focus(focusOpts);
+        else $("#joinNickname").focus(focusOpts);
+      }
+    }, 330);
+  }
+  deck.querySelectorAll("[data-open]").forEach((btn) => {
+    btn.onclick = () => showEntryView(btn.dataset.open);
+  });
+  deck.querySelectorAll("[data-back]").forEach((btn) => {
+    btn.onclick = () => showEntryView("cards");
+  });
+
   $("#pwKey").value = ROOM;
+  $("#joinRoom").value = ROOM;
+  restrictRoomNameInput($("#pwKey"));
+  restrictRoomNameInput($("#joinRoom"));
   $("#gateUrl").textContent = joinUrl();
+  $("#pwKey").addEventListener("input", () => {
+    showTakeoverPrompt(false);
+    const room = cleanName($("#pwKey").value);
+    $("#gateUrl").textContent = location.origin + "/r/" + (room ? encodeURIComponent(room) : "");
+  });
+  $("#pw").addEventListener("input", () => showTakeoverPrompt(false));
+
+  // ฟอร์มผู้ฟังในหน้าเปิดจอใหญ่ (กรณีผู้ใช้ย้อนกลับไปเลือกฝั่งผู้ฟัง)
+  let nickCheckSeq = 0;
+  async function syncNicknameForRoom(room) {
+    const key = cleanName(room);
+    const seq = ++nickCheckSeq;
+    if (!key) {
+      $("#joinNickname").value = "";
+      return;
+    }
+    try {
+      const r = await fetch("/wm/room/info?room=" + encodeURIComponent(key));
+      if (seq !== nickCheckSeq) return;
+      if (!r.ok) {
+        clearSavedNick(key);
+        $("#joinNickname").value = "";
+        return;
+      }
+      const info = await r.json().catch(() => ({}));
+      if (seq !== nickCheckSeq) return;
+      const saved = readSavedNick(key);
+      if (saved && info.roomId && saved.roomId === info.roomId) {
+        $("#joinNickname").value = saved.nickname;
+      } else {
+        clearSavedNick(key);
+        $("#joinNickname").value = "";
+      }
+    } catch (_) {}
+  }
+  $("#joinRoom").addEventListener("change", (e) => syncNicknameForRoom(e.target.value));
+  $("#joinRoom").addEventListener("blur", (e) => syncNicknameForRoom(e.target.value));
+  $("#listenerForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $("#listenerBtn");
+    if (btn.disabled) return;
+    $("#listenerError").textContent = "";
+    const room = cleanName($("#joinRoom").value);
+    const pin = $("#joinPin").value.trim();
+    const nickname = $("#joinNickname").value.trim();
+    if (!room) {
+      $("#listenerError").textContent = window.t("ใส่ชื่อห้องก่อน");
+      return $("#joinRoom").focus();
+    }
+    if (!validRoomName(room)) {
+      $("#listenerError").textContent = window.t("ชื่อห้องต้องใช้ตัวอักษรภาษาอังกฤษและตัวเลข 1-40 ตัวเท่านั้น");
+      return $("#joinRoom").focus();
+    }
+    if (!/^[0-9]{6}$/.test(pin)) {
+      $("#listenerError").textContent = window.t("รหัสเข้าห้องไม่ถูกต้อง");
+      return $("#joinPin").focus();
+    }
+    if (!nickname) {
+      $("#listenerError").textContent = window.t("ใส่ชื่อเล่น 1–24 ตัวอักษร");
+      return $("#joinNickname").focus();
+    }
+    await window.withButtonLoading(btn, async () => {
+    try {
+      const r = await fetch("/wm/guest/join", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ room, pin, nickname }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        if (r.status === 404 || r.status === 410) clearSavedNick(room);
+        $("#listenerError").textContent = window.t(j.error || "เกิดข้อผิดพลาด");
+        return;
+      }
+      store.set("wm.lastRoom", room);
+      if (j.roomId) saveNick(room, j.roomId, j.nickname || nickname);
+      location.href = "/r/" + encodeURIComponent(room);
+    } catch (_) {
+      $("#listenerError").textContent = window.t("เกิดข้อผิดพลาด");
+    }
+    }, { onTimeout: (err) => { $("#listenerError").textContent = window.t(err.message); toast(err.message, "err"); } });
+  };
 
   function openGate(msg) {
     $("#startOv").removeAttribute("inert");
+    showEntryView("host", false);
     if (msg) gateError(msg);
   }
 
   async function claim(force) {
     if (claimPending || started) return;
     gateError("");
+    if (!force) showTakeoverPrompt(false);
     const key = cleanName($("#pwKey").value);
     const password = $("#pw").value;
     if (!key) return gateError("ใส่ชื่อห้องก่อน");
+    if (!validRoomName(key)) return gateError("ชื่อห้องต้องใช้ตัวอักษรภาษาอังกฤษและตัวเลข 1-40 ตัวเท่านั้น");
     if (!password) return gateError("ใส่รหัสห้องก่อน (ถ้าเป็นห้องใหม่ ตั้งเองได้เลย)");
     claimPending = true;
+    const activeBtn = force ? $("#takeBtn") : $("#startBtn");
+    const otherBtn = force ? $("#startBtn") : $("#takeBtn");
+    otherBtn.disabled = true;
+    try {
+    await window.withButtonLoading(activeBtn, async () => {
     try {
       const r = await fetch("/wm/host/claim", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -110,26 +299,33 @@
       const j = await r.json().catch(() => ({}));
       if (!r.ok) {
         if (r.status === 409) {
-          $("#takeBtn").classList.remove("hidden");
-          return gateError("ห้องนี้มีจอใหญ่อยู่แล้ว จะให้เครื่องนี้ยึดจอแทนไหม?");
+          showTakeoverPrompt(true);
+          return;
         }
         return gateError(j.error || "ยึดห้องไม่สำเร็จ");
       }
-      if (j.room !== ROOM) return (location.href = "/host/" + encodeURIComponent(j.room));
+      if (j.room !== ROOM) {
+        if (j.created) {
+          try { sessionStorage.setItem("wm.createdToast", j.room); } catch (_) {}
+        }
+        return (location.href = "/host/" + encodeURIComponent(j.room));
+      }
       hostSession = j.hostSession;
       lastCmdSeq = j.cmdSeq ?? null;
       closed = false;
       hostSessionEstablished = false;
       $("#pw").value = "";
-      $("#startLabel").textContent = window.t("เปิดห้อง");
-      $("#gateErr").textContent = "";
-      if (j.created) toast("เปิดห้องแล้ว อย่าลืมรหัสห้องที่ตั้งไว้นะ", "ok");
+      clearGateErrors();
+      if (j.created) toast("สร้างห้องแล้ว อย่าลืมรหัสห้องที่ตั้งไว้นะ", "ok");
       $("#startOv").setAttribute("inert", "");
       start();
     } catch (e) {
       gateError(e.message);
+    }
+    }, { onTimeout: (err) => { gateError(err.message); toast(err.message, "err"); } });
     } finally {
       claimPending = false;
+      otherBtn.disabled = false;
     }
   }
 
@@ -138,7 +334,11 @@
 
   async function verifySession() {
     try {
-      const r = await fetch("/wm/host/check?room=" + encodeURIComponent(ROOM));
+      // เปิดจอใหญ่ซ้ำจากเครื่องเดิม: ยึดจอต่อทันที ไม่ต้องกรอกรหัส/ยืนยัน แท็บเก่ากลับหน้าแรกเงียบ ๆ
+      const r = await fetch("/wm/host/reclaim", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ room: ROOM }),
+      });
       const j = await r.json().catch(() => ({}));
       if (started || claimPending) return;
       if (r.ok && j.hostSession) {
@@ -146,9 +346,15 @@
         lastCmdSeq = j.cmdSeq ?? null;
         hostSessionEstablished = true;
         $("#startOv").setAttribute("inert", "");
+        try {
+          if (sessionStorage.getItem("wm.createdToast") === ROOM) {
+            sessionStorage.removeItem("wm.createdToast");
+            toast("สร้างห้องแล้ว อย่าลืมรหัสห้องที่ตั้งไว้นะ", "ok");
+          }
+        } catch (_) {}
         return start();
       }
-      if (r.status === 410) return showClosed(j.reason);
+      if (r.status === 410) return showClosed(j.reason, true);
     } catch (_) {}
     if (!started && !claimPending) {
       openGate("");
@@ -177,7 +383,7 @@
       );
       if ([401, 404, 410].includes(r.status)) {
         const j = await r.json().catch(() => ({}));
-        await handleHostSessionStatus(r.status, j.reason, session);
+        await handleHostSessionStatus(r.status, j.reason, session, j.code);
       }
     } catch (_) {
       // เครือข่ายขัดข้องชั่วคราว: คงหน้าไว้และลอง SSE ใหม่
@@ -186,8 +392,9 @@
     }
   }
 
-  async function handleHostSessionStatus(status, reason, session) {
+  async function handleHostSessionStatus(status, reason, session, code) {
     if (closed || hostSession !== session) return;
+    if (status === 401 && code === "host_replaced") return silentReplace();
     if (status === 401 && hostSessionEstablished) {
       try {
         const r = await fetch("/wm/room?room=" + encodeURIComponent(ROOM));
@@ -225,6 +432,10 @@
       render();
       handleCmd();
       syncPlayer();
+    });
+    source.addEventListener("replaced", () => {
+      if (closed || es !== source) return;
+      silentReplace();
     });
     source.addEventListener("closed", (e) => {
       if (closed || es !== source) return;
@@ -287,6 +498,8 @@
     $("#dur").textContent = "0:00";
     clearTimeout(banner._t);
     lastNowId = null;
+    lastQueueKey = "";
+    lastSkipSeen = null;
     $("#banner").classList.add("hidden");
     ["#qrBig", "#qrSmall"].forEach((sel) => {
       const el = $(sel);
@@ -302,19 +515,26 @@
     });
     $("#startOv").removeAttribute("inert");
     $("#pwKey").value = ROOM || cleanName($("#pwKey").value);
+    sanitizeRoomNameInput($("#pwKey"));
     $("#pw").value = "";
+    showEntryView("host", false);
     gateError(msg);
-    $("#startLabel").textContent = window.t(roomClosed ? "เปิดห้องใหม่" : "เปิดห้อง");
-    $("#takeBtn").classList.add("hidden");
+    showTakeoverPrompt(false);
     document.title = "WaterMusic";
     $("#pw").focus();
   }
 
-  function showClosed(reason) {
+  function showClosed(reason, entering = false) {
     if (closed) return;
-    let msg = "ห้องนี้ถูกปิดแล้ว";
-    if (reason === "timeout") msg = "ห้องนี้หมดอายุแล้ว เปิดห้องใหม่ด้วยชื่อเดิมได้เลย";
-    else if (reason === "missing") msg = "";
+    // ห้องหายไปจริง ๆ: เงียบไว้ — ที่ gate เป็นทาง "สร้างห้องใหม่" ปกติอยู่แล้ว
+    if (reason === "missing") return returnToGate("", true);
+    // เพิ่งเปิดหน้ามาแล้วพบว่าห้องถูกปิดไปก่อน: โชว์แบบ "ไม่พบห้อง"
+    // ห้องโดนปิดระหว่างคุมจอ: คงข้อความเดิม
+    const msg = entering
+      ? `${window.t("ไม่พบห้อง")} "${ROOM}"`
+      : reason === "timeout"
+        ? "ห้องนี้หมดอายุแล้ว สร้างห้องใหม่ด้วยชื่อเดิมได้เลย"
+        : "ห้องนี้ถูกปิดแล้ว";
     returnToGate(msg, true);
   }
   function showSessionExpired() {
@@ -349,10 +569,12 @@
   function render() {
     if (!S) return;
 
-    // แจ้งว่ามีคลิปเล่นไม่ได้ถูกข้าม (host แจ้งเองจาก onError อยู่แล้ว จึงเว้นช่วงซ้ำ)
-    if (S.lastSkip && S.lastSkip.at > lastSkipSeen) {
+    // แจ้งว่ามีคลิปเล่นไม่ได้ถูกข้าม (ข้ามเฉพาะเหตุการณ์ใหม่หลังเปิดหน้า ไม่เด้งย้อนหลังตอนรีเฟรช/ไม่มีเพลง)
+    if (lastSkipSeen === null) {
+      lastSkipSeen = S.lastSkip ? S.lastSkip.at : 0;
+    } else if (S.lastSkip && S.lastSkip.at > lastSkipSeen) {
       lastSkipSeen = S.lastSkip.at;
-      if (Date.now() - skipToastAt > 3000) toast("ไม่สามารถเล่นวีดีโอได้", "err");
+      if (Date.now() - skipToastAt > 5000) toast("ไม่สามารถเล่นวีดีโอได้", "err");
     }
 
     const now = S.now;
@@ -368,18 +590,28 @@
 
     $("#guestCount").textContent = (S.guests || 0) + " " + window.t("ออนไลน์");
     $("#qcount").textContent = S.queue.length ? S.queue.length + " " + window.t("เพลง") : "";
-    $("#queue").innerHTML = S.queue.length
-      ? S.queue.map((it, i) =>
-          songRow(
-            it,
-            `<div class="tools">
-              <button data-move="up" data-id="${esc(it.id)}" ${i === 0 ? "disabled" : ""}><svg class="ic"><use href="#i-up"></use></svg>ขึ้น</button>
-              <button data-move="down" data-id="${esc(it.id)}" ${i === S.queue.length - 1 ? "disabled" : ""}><svg class="ic"><use href="#i-down"></use></svg>ลง</button>
-              <button class="rm" data-remove="${esc(it.id)}"><svg class="ic"><use href="#i-trash"></use></svg>ลบ</button>
-            </div>`,
-            i + 1
-          )).join("")
-      : '<div class="empty muted">ยังไม่มีเพลง  ให้ทุกคนเพิ่มเพลงเข้ามา</div>';
+    const queueKey = JSON.stringify(
+      S.queue.map((it) => [it.id, it.title, it.author, it.thumb, it.duration, it.nickname])
+    );
+    const queueChanged = queueKey !== lastQueueKey;
+    if (queueChanged) {
+      lastQueueKey = queueKey;
+      const queueEl = $("#queue");
+      queueEl.classList.toggle("has-items", S.queue.length > 0);
+      queueEl.innerHTML = S.queue.length
+        ? S.queue.map((it, i) =>
+            songRow(
+              it,
+              `<div class="tools">
+                <button class="play" data-play="${esc(it.id)}"><svg class="ic solid"><use href="#i-play"></use></svg><span>เล่น</span></button>
+                <button data-move="up" data-id="${esc(it.id)}" ${i === 0 ? "disabled" : ""}><svg class="ic"><use href="#i-up"></use></svg><span>ขึ้น</span></button>
+                <button data-move="down" data-id="${esc(it.id)}" ${i === S.queue.length - 1 ? "disabled" : ""}><svg class="ic"><use href="#i-down"></use></svg><span>ลง</span></button>
+                <button class="rm" data-remove="${esc(it.id)}"><svg class="ic"><use href="#i-trash"></use></svg><span>ลบ</span></button>
+              </div>`,
+              i + 1
+            )).join("")
+        : '<div class="empty muted">ยังไม่มีเพลง  ให้ทุกคนเพิ่มเพลงเข้ามา</div>';
+    }
 
     const nowId = now?.id ?? null;
     if (nowId !== lastNowId) {
@@ -388,7 +620,7 @@
       else dismissBanner();
     }
 
-    if (window.translatePage) window.translatePage();
+    if (queueChanged && window.translatePage) window.translatePage();
     syncStageToQrFrame();
     tick();
   }
@@ -441,9 +673,9 @@
   // ---------------------------------------------------------------- //
   let player = null, playerReady = false, ytReady = false, currentItemId = null;
   let apiRequested = false, apiRequestedAt = 0, fbTimer = null, plainStart = 0;
-  let skipToastAt = 0, lastSkipSeen = 0, stuckSince = 0, errRetries = 0, endedNudgeAt = 0;
+  let skipToastAt = 0, lastSkipSeen = null, stuckSince = 0, errRetries = 0, endedNudgeAt = 0;
   let playbackIntent = null, hasPlayed = false, awaitingPause = false;
-  let mutedForPause = false, plainOffset = 0;
+  let mutedForPause = false, autoMuted = false, hasUserGesture = false, plainOffset = 0, pendingSeek = 0;
   let lastPosSent = 0, lastPosSentAt = 0;
   const appleDevice = /\b(?:iPhone|iPad|iPod|Macintosh)\b/.test(navigator.userAgent);
 
@@ -491,6 +723,7 @@
   function resetPlaybackTracking() {
     hasPlayed = false;
     awaitingPause = false;
+    pendingSeek = 0;
     lastPosSentAt = 0;
     stuckSince = 0;
     errRetries = 0;
@@ -541,8 +774,37 @@
 
   function restorePauseSound() {
     if (!mutedForPause) return;
-    try { player.unMute(); } catch (_) {}
+    if (!autoMuted) {
+      try { player.unMute(); } catch (_) {}
+    }
     mutedForPause = false;
+  }
+
+  function unmuteIfAutoMuted() {
+    if (!autoMuted) return;
+    autoMuted = false;
+    try {
+      player.unMute();
+      player.setVolume(volume);
+    } catch (_) {}
+    removeTapToPlay();
+  }
+
+  function tryMutedAutoplayFallback() {
+    if (!wantsPlayback() || !currentPlayerReady() || !waitingToPlay()) return;
+    // Never auto-mute after the user has already interacted with this tab.
+    if (hasUserGesture) {
+      try { player.playVideo(); } catch (_) {}
+      return;
+    }
+    if (!autoMuted) {
+      autoMuted = true;
+      try {
+        player.mute();
+        player.playVideo();
+      } catch (_) {}
+      tapToUnmute();
+    }
   }
 
   function pausePlayer() {
@@ -557,7 +819,10 @@
   // Safari/iPad (และบางเบราว์เซอร์) บังคับต้องมี user gesture ก่อนเล่นเสียง
   // — แตะ/คลิก/พิมพ์อะไรก็ได้ ปลดล็อกเล่นทันทีถ้ายังค้างอยู่ (คงไว้ถาวร ไม่โดน gesture ที่ไม่เกี่ยวข้องกินไป)
   function unlockPlaybackOnce(e) {
-    if (!wantsPlayback() || !currentPlayerReady() || e.target?.closest?.("#cPlay, .tapplay")) return;
+    hasUserGesture = true;
+    if (!currentPlayerReady()) return;
+    if (autoMuted) unmuteIfAutoMuted();
+    if (!wantsPlayback() || e.target?.closest?.("#cPlay, .tapplay")) return;
     try {
       if (waitingToPlay()) player.playVideo();
     } catch (_) {}
@@ -605,11 +870,13 @@
     apiRequestedAt = Date.now();
     const tag = document.createElement("script");
     tag.src = "https://www.youtube.com/iframe_api";
+    tag.async = true;
+    tag.referrerPolicy = "strict-origin-when-cross-origin";
     tag.onerror = () => toast("โหลดตัวเล่น YouTube ไม่สำเร็จ", "err");
     document.head.appendChild(tag);
     clearTimeout(fbTimer);
     fbTimer = setTimeout(() => {
-      if (!playerReady && !player && wantsPlayback()) {
+      if (!playerReady && !player && wantsPlayback() && document.visibilityState === "visible") {
         mountPlainEmbed();
         toast("ใช้ตัวเล่นแบบง่าย ควบคุมด้วยปุ่มของ YouTube เอง", "");
       }
@@ -625,6 +892,7 @@
     frame.src = "https://www.youtube.com/embed/" + encodeURIComponent(S.now.videoId) +
       "?rel=0&playsinline=1&autoplay=1&cc_load_policy=0&start=" + plainOffset;
     frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+    frame.referrerPolicy = "strict-origin-when-cross-origin";
     frame.allowFullscreen = true;
     stage.insertBefore(frame, $("#idle"));
     player = { plain: true };
@@ -633,24 +901,36 @@
     $("#idle").classList.add("hidden");
   }
 
-  function tapToPlay() {
+  function tapToUnmute() {
     const stage = $("#stage");
-    if (!stage || stage.querySelector(".tapplay")) return;
+    if (!stage) return;
+    const old = stage.querySelector(".tapplay");
+    if (old) old.remove();
     const btn = document.createElement("button");
     btn.className = "btn tapplay";
-    btn.innerHTML = '<svg class="ic solid"><use href="#i-play"></use></svg> ' + window.t("แตะเพื่อเล่น");
+    btn.innerHTML = '<svg class="ic"><use href="#i-vol"></use></svg> ' + window.t("แตะเพื่อเปิดเสียง");
     btn.onclick = () => {
-      if (wantsPlayback() && currentPlayerReady()) resumePlayback();
+      unmuteIfAutoMuted();
       btn.remove();
     };
     stage.appendChild(btn);
+  }
+
+  function applyIframeAttrs(target) {
+    try {
+      const frame = target?.getIframe?.() || $("#stage iframe.plain") || $("#stage")?.querySelector("iframe");
+      if (frame) {
+        frame.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture; fullscreen");
+        frame.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+      }
+    } catch (_) {}
   }
 
   function ensurePlayer() {
     if (player || !S || !S.now) return;
     if (!ytReady) {
       loadYTApi();
-      if (apiRequestedAt && Date.now() - apiRequestedAt > 5000) {
+      if (document.visibilityState === "visible" && apiRequestedAt && Date.now() - apiRequestedAt > 5000) {
         mountPlainEmbed();
       }
       return;
@@ -675,11 +955,7 @@
             playerReady = true;
             killCaptions();
             player.setVolume(volume);
-            // เผื่อบางเบราว์เซอร์ต้องการให้ iframe มี allow="autoplay" ชัด ๆ (Safari/iPad) เพิ่มเองอีกครั้ง
-            try {
-              const frame = $("#stage iframe.plain") || $("#stage") && $("#stage").querySelector("iframe");
-              if (frame) frame.setAttribute("allow", "autoplay");
-            } catch (_) {}
+            applyIframeAttrs(player);
             if (!currentPlayerReady()) return syncPlayer();
             if (!wantsPlayback()) {
               if (autoplay) {
@@ -689,10 +965,10 @@
               return;
             }
             player.playVideo();
-            // ถ้าบราวเซอร์บล็อกเล่นอัตโนมัติ ให้ปุ่มกดเล่นแทน (ครอบคลุม UNSTARTED/CUED ไม่ใช่แค่ PAUSED)
+            // Browser blocks unmuted autoplay on fresh loads — fall back to muted autoplay only if still blocked.
             retryWhilePlaying(() => {
               try {
-                if (waitingToPlay()) tapToPlay();
+                if (waitingToPlay()) tryMutedAutoplayFallback();
               } catch (_) {}
             }, 1800);
           } catch (_) {}
@@ -717,8 +993,13 @@
             hasPlayed = true;
             errRetries = 0;
             killCaptions();
+            if (pendingSeek > 0) {
+              const targetSeek = pendingSeek;
+              pendingSeek = 0;
+              try { player.seekTo(targetSeek, true); } catch (_) {}
+            }
             reportPlayback({ pos: currentPosition() });
-            removeTapToPlay();
+            if (!autoMuted) removeTapToPlay();
           } else if (e.data === YT.PlayerState.PAUSED) {
             awaitingPause = false;
             // Treat a pause after real playback as a control, including YouTube's own button.
@@ -731,7 +1012,8 @@
         },
         onError: (e) => {
           if (e.target !== player || currentItemId !== S?.now?.id || !wantsPlayback()) return;
-          // เล่นไม่ได้ — หน่วง 1s แล้วโหลดคลิปใหม่ รวม 3 ครั้ง ก่อนข้ามพร้อมแจ้ง (failed)
+          removeTapToPlay();
+          // Refresh the video 3 times before showing the error snackbar and skipping.
           errRetries += 1;
           if (errRetries <= 3) {
             retryWhilePlaying(() => {
@@ -746,10 +1028,12 @@
           errRetries = 0;
           skipToastAt = Date.now();
           toast("ไม่สามารถเล่นวีดีโอได้", "err");
-          reportPlayback({ ended: true, error: true });
+          reportPlayback({ ended: true, error: true, errorCode: e.data });
         },
       },
     });
+    // Set allow/referrerpolicy immediately after iframe creation (before initial navigation finishes).
+    applyIframeAttrs(player);
   }
 
   function syncPlayer() {
@@ -774,12 +1058,14 @@
         }
         if (wantsPlayback()) {
           restorePauseSound();
+          const startAt = startPosition();
+          pendingSeek = startAt > 0 ? startAt : 0;
+          // Plain string ID avoids YouTube's HTML5 stall when startSeconds is passed to loadVideoById.
           player.loadVideoById(now.videoId);
           setTimeout(killCaptions, 500);
-          // loadVideoById พยายามเล่นเองอยู่แล้ว แต่ถ้าโดนบล็อก ให้สั่งซ้ำอีกครั้ง
           retryWhilePlaying(() => {
-            try { if (waitingToPlay()) player.playVideo(); } catch (_) {}
-          }, 700);
+            try { if (waitingToPlay()) tryMutedAutoplayFallback(); } catch (_) {}
+          }, 1800);
         } else {
           pausePlayer();
           player.cueVideoById(now.videoId, startPosition());
@@ -805,8 +1091,7 @@
     if (!S || !S.now) return;
     sendPlaybackIntent();
     if (player?.plain && currentItemId === S.now.id) {
-      // ตัวเล่นแบบง่ายอ่านเวลาไม่ได้ — ไล่เวลาโดยประมาณ
-      if (wantsPlayback()) reportPlayback({ pos: currentPosition() });
+      // ตัวเล่นแบบง่ายอ่านสถานะ/เวลาเล่นจริงไม่ได้ จึงไม่ส่งเวลาประมาณไปให้เซิร์ฟเวอร์นับว่ากำลังเล่น
       return;
     }
     if (!currentPlayerReady()) return;
@@ -857,10 +1142,10 @@
         banner("กำลังลองเล่นอีกครั้ง", S.now.title || "");
         return;
       }
-      // ถ้ายังไม่เล่นอีกใน 1.4 วิ = ถูกบล็อกแน่ ๆ ให้ปุ่มแตะเล่นแทน (ครอบคลุม UNSTARTED/CUED ด้วย)
+      // ถ้ายังไม่เล่นอีกใน 1.4 วิ = ถูกบล็อกแน่ ๆ ให้ลอง muted autoplay หรือปุ่มแตะเล่นแทน
       retryWhilePlaying(() => {
         try {
-          if (waitingToPlay()) tapToPlay();
+          if (waitingToPlay()) tryMutedAutoplayFallback();
         } catch (_) {}
       }, 1400);
     } catch (_) {}
@@ -911,7 +1196,11 @@
     const yt = apiPlayer();
     if (yt) {
       try {
-        if (volume > 0 && yt.isMuted() && !mutedForPause) yt.unMute();
+        if (volume > 0 && (yt.isMuted() || autoMuted) && !mutedForPause) {
+          autoMuted = false;
+          yt.unMute();
+          removeTapToPlay();
+        }
         yt.setVolume(volume);
       } catch (_) {}
     }
@@ -944,7 +1233,10 @@
     awaitingPause = false;
     try {
       if (fromStart) player.seekTo(0, true);
+      autoMuted = false;
       restorePauseSound();
+      try { player.unMute(); player.setVolume(volume); } catch (_) {}
+      removeTapToPlay();
       player.playVideo();
     } catch (_) {}
   }
@@ -977,10 +1269,15 @@
   $("#cPlay").onclick = togglePlay;
   $("#cSkip").onclick = async () => {
     if (!S || !S.now) return;
-    try {
-      await post("/wm/skip", { id: S.now.id });
-      toast("ข้ามแล้ว", "ok");
-    } catch (_) {}
+    await window.withButtonLoading($("#cSkip"), async () => {
+      try {
+        await post("/wm/skip", { id: S.now.id });
+        toast("ข้ามแล้ว", "ok");
+      } catch (_) {}
+    }, {
+      onTimeout: (err) => toast(err.message, "err"),
+      keepDisabled: () => !S || !S.now,
+    });
   };
   $("#cRestart").onclick = restart;
   $("#cVolUp").onclick = () => adjustVolume(10);
@@ -1012,15 +1309,9 @@
     const cardObserver = new ResizeObserver(() => syncStageToQrFrame());
     cardObserver.observe($(".join-card"));
   }
-  // self-heal: ผัง/ตัวหนังสือ/ฟอนต์อาจ settle ภายหลัง → ค่อย ๆ ตรวจซ้ำ แล้ววัดใหม่ถ้าไม่ตรง
-  setInterval(() => {
-    const stage = $("#stage"), card = $(".join-card");
-    if (!stage || !card || !document.body.contains(stage) || !document.body.contains(card)) return;
-    const expected = Math.round(card.getBoundingClientRect().height);
-    if (expected > 0 && Math.abs(parseFloat(stage.style.height) - expected) > 1) {
-      syncStageToQrFrame();
-    }
-  }, 300);
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => syncStageToQrFrame()).catch(() => {});
+  }
   function syncFsUI() {
     const l = $("#cFullLabel");
     const on = fsActive();
@@ -1089,10 +1380,12 @@
     const on = S.accepting === false;
     if (!on && !(await window.confirmRoomAction("หยุดรับเพลงชั่วคราว? (คิวเดิมยังอยู่)"))) return;
     if (hostSession !== session) return;
-    try {
-      await post("/wm/host/accepting", { on });
-      toast(on ? "เปิดรับเพลงแล้ว" : "หยุดรับเพลงแล้ว", "ok");
-    } catch (_) {}
+    await window.withButtonLoading($("#cAccept"), async () => {
+      try {
+        await post("/wm/host/accepting", { on });
+        toast(on ? "เปิดรับเพลงแล้ว" : "หยุดรับเพลงแล้ว", "ok");
+      } catch (_) {}
+    }, { onTimeout: (err) => toast(err.message, "err") });
   };
   const closeSongLimitDialog = window.bindSongLimitDialog(
     $("#cSongLimit"),
@@ -1103,30 +1396,52 @@
   $("#cClear").onclick = async () => {
     if (!S || !S.queue.length) return;
     const session = hostSession;
-    if (!(await window.confirmRoomAction("ล้างคิวทั้งหมดใช่ไหม?")) || hostSession !== session) return;
-    try {
-      await post("/wm/host/clear");
-      toast("ล้างคิวแล้ว", "ok");
-    } catch (_) {}
+    if (!(await window.confirmRoomAction("ล้างคิวทั้งหมดใช่ไหม?", "ล้าง")) || hostSession !== session) return;
+    await window.withButtonLoading($("#cClear"), async () => {
+      try {
+        await post("/wm/host/clear");
+        toast("ล้างคิวแล้ว", "ok");
+      } catch (_) {}
+    }, { onTimeout: (err) => toast(err.message, "err") });
   };
   $("#cClose").onclick = async () => {
     const session = hostSession;
-    if (!session || !(await window.confirmRoomAction(`${window.t("ปิดห้อง")} ${ROOM}?`)) ||
+    if (!session || !(await window.confirmRoomAction(`${window.t("ปิดห้อง")} ${ROOM}?`, "ปิด")) ||
         hostSession !== session) return;
-    try {
-      await post("/wm/admin/close");
-      if (hostSession === session) showClosed("admin");
-      if (closed) toast("ปิดห้องแล้ว", "ok");
-    } catch (_) {}
+    await window.withButtonLoading($("#cClose"), async () => {
+      try {
+        await post("/wm/admin/close");
+        if (hostSession === session) showClosed("admin");
+        if (closed) toast("ปิดห้องแล้ว", "ok");
+      } catch (_) {}
+    }, { onTimeout: (err) => toast(err.message, "err") });
   };
 
   $("#queue").addEventListener("click", async (e) => {
+    const pl = e.target.closest("[data-play]");
     const mv = e.target.closest("[data-move]");
     const rm = e.target.closest("[data-remove]");
-    try {
-      if (mv) await post("/wm/host/move", { id: mv.dataset.id, to: mv.dataset.move });
-      if (rm) await post("/wm/remove", { id: rm.dataset.remove });
-    } catch (_) {}
+    if (pl) {
+      await window.withButtonLoading(pl, async () => {
+        try { await post("/wm/host/play", { id: pl.dataset.play }); } catch (_) {}
+      }, { onTimeout: (err) => toast(err.message, "err") });
+    }
+    if (mv) {
+      await window.withButtonLoading(mv, async () => {
+        try { await post("/wm/host/move", { id: mv.dataset.id, to: mv.dataset.move }); } catch (_) {}
+      }, { onTimeout: (err) => toast(err.message, "err") });
+    }
+    if (rm) {
+      const session = hostSession;
+      const itemId = rm.dataset.remove;
+      if (!(await window.confirmRoomAction("ลบเพลงนี้ออกจากคิว?", "ลบ")) || hostSession !== session) return;
+      await window.withButtonLoading(rm, async () => {
+        try {
+          await post("/wm/remove", { id: itemId });
+          toast("ลบออกจากคิวแล้ว", "ok");
+        } catch (_) {}
+      }, { onTimeout: (err) => toast(err.message, "err") });
+    }
   });
 
   // เปิดจอค้างอัตโนมัติขณะที่จอใหญ่ของห้องอยู่เบื้องหน้า
@@ -1153,8 +1468,12 @@
   }
 
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") requestScreenWakeLock();
-    else releaseScreenWakeLock();
+    if (document.visibilityState === "visible") {
+      requestScreenWakeLock();
+      if (started && !closed) syncPlayer();
+    } else {
+      releaseScreenWakeLock();
+    }
   });
   window.addEventListener("pageshow", requestScreenWakeLock);
   window.addEventListener("pagehide", releaseScreenWakeLock);

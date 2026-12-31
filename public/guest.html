@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#04122f">
   <title>WaterMusic</title>
+  <link rel="preconnect" href="https://i.ytimg.com">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -33,6 +34,8 @@
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 4v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></symbol>
   <symbol id="i-enter" viewBox="0 0 24 24"><path d="M14 4h5v16h-5"/><path d="M4 12h10"/><path d="M10 8l4 4-4 4"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></symbol>
 </defs></svg>
 
 <section id="guest" class="hidden">
@@ -94,9 +97,9 @@
         <input id="q" placeholder="วางลิงก์ YouTube หรือพิมพ์ชื่อเพลง" enterkeyhint="send">
         <button class="btn" id="shootBtn"><svg class="ic"><use href="#i-plus"></use></svg>เพิ่ม</button>
       </form>
-      <div class="hint muted" id="hint">ลิงก์จะเข้าคิวทันที<span class="sep"></span>ชื่อเพลงจะค้นจาก YouTube ให้เลือก<span class="sep"></span>เล่นตามลำดับที่เพิ่มเข้ามา</div>
+      <div class="hint muted" id="hint">ลิงก์ YouTube จะถูกเพิ่มเข้าคิวทันที<span class="sep"></span>ค้นหาชื่อเพลงบน YouTube แล้วเลือกผลลัพธ์ที่ต้องการ<span class="sep"></span>เพลงจะเล่นตามลำดับที่เพิ่มเข้าคิว</div>
       <div class="age-note hidden" id="lockNote">ผู้ดูแลปิดรับเพลงชั่วคราว</div>
-      <div class="age-note">วิดีโอที่จำกัดอายุจะไม่สามารถเล่นได้</div>
+      <div class="age-note">วิดีโอที่ไม่ใช่เพลงจะเล่นไม่ได้</div>
       <div id="results"></div>
     </div>
 
@@ -117,12 +120,12 @@
             <figcaption><b>คัดลอกลิงก์</b><br>กด "คัดลอกลิงก์" แล้วกลับมาวางในช่องด้านบน แล้วกดปุ่ม เพิ่ม</figcaption>
           </figure>
         </div>
-        <div class="muted gnote">หรือพิมพ์ชื่อเพลงในช่องด้านบน แล้วเลือกจากผลค้นหาก็ได้<span class="sep"></span>ไม่ต้องเปิดแอปอื่นเลย</div>
+        <div class="muted gnote">พิมพ์ชื่อเพลงด้านบน แล้วเลือกจากผลค้นหา<span class="sep"></span>เพิ่มเพลงได้โดยไม่ต้องออกจากหน้านี้</div>
       </div>
     </details>
 
     <div class="adminbar hidden" id="adminBar">
-      <div class="t"><span>ควบคุมจอใหญ่</span><button id="adminOut">ออกจากผู้ดูแล</button></div>
+      <div class="t"><span>ควบคุมจอใหญ่</span><button id="adminOut" type="button"><svg class="ic" aria-hidden="true"><use href="#i-exit"></use></svg><span>ออกจากผู้ดูแล</span></button></div>
       <div class="row">
         <button class="btn small ghost" data-cmd="toggle" id="adminPlay"><svg class="ic solid"><use href="#i-pause"></use></svg><span id="adminPlayLabel">หยุด</span></button>
         <button class="btn small ghost" data-admin="skip"><svg class="ic solid"><use href="#i-skip"></use></svg>ข้าม</button>
@@ -145,25 +148,65 @@
 </section>
 
 <section id="landing" class="hidden">
-  <div>
-    <h1 class="brand">Water<b>Music</b></h1>
-    <div id="langSlot"></div>
-    <p class="muted" id="landingMsg">ใส่ชื่อห้องที่ขึ้นบนจอใหญ่</p>
-    <form id="joinForm" autocomplete="off">
-      <div class="keyform">
-        <input id="joinKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off" enterkeyhint="go">
-        <button class="btn"><svg class="ic"><use href="#i-enter"></use></svg>เข้าห้อง</button>
+  <div id="langSlot"></div>
+  <div class="entry-shell">
+    <h1 class="brand brand-logo">Water<b>Music</b></h1>
+
+    <div class="entry-deck" id="entryDeck" data-view="listener">
+      <div class="entry-view" data-panel="cards" inert>
+        <p class="entry-prompt">ต้องการเป็นผู้ฟังหรือจอใหญ่?</p>
+        <div class="entry-notice" id="landingNotice" role="alert"></div>
+        <div class="role-cards">
+          <button class="role-card" type="button" data-open="listener">
+            <svg class="ic" aria-hidden="true"><use href="#i-user"></use></svg>
+            <span>ผู้ฟัง</span>
+          </button>
+          <button class="role-card" type="button" data-open="host">
+            <svg class="ic" aria-hidden="true"><use href="#i-monitor"></use></svg>
+            <span>จอใหญ่</span>
+          </button>
+        </div>
       </div>
-    </form>
-    <form class="room-form access-form hidden" id="accessForm" autocomplete="off">
-      <label for="joinNickname">ชื่อเล่น</label>
-      <input id="joinNickname" maxlength="24" required>
-      <label id="pinField">รหัสเข้าห้อง
-        <input id="joinPin" inputmode="numeric" minlength="6" maxlength="6" pattern="[0-9]{6}" required>
-      </label>
-      <button class="btn" id="accessBtn" type="submit"><svg class="ic"><use href="#i-enter"></use></svg>เข้าห้อง</button>
-      <div class="form-error" id="accessError" role="alert"></div>
-    </form>
+
+      <div class="entry-view" data-panel="listener">
+        <div class="entry-form-wrap">
+          <div class="back-row">
+            <button class="back-btn" type="button" data-back aria-label="ย้อนกลับ">
+              <svg class="ic" aria-hidden="true"><use href="#i-arrow-left"></use></svg>
+            </button>
+          </div>
+          <form class="entry-form" id="accessForm" autocomplete="off">
+            <label class="entry-field" for="joinRoom"><span>ชื่อห้อง</span><input id="joinRoom" maxlength="40" pattern="[A-Za-z0-9]{1,40}" autocapitalize="off" autocorrect="off" enterkeyhint="next" required></label>
+            <label class="entry-field" for="joinPin"><span>รหัสเข้าห้อง</span><input id="joinPin" inputmode="numeric" minlength="6" maxlength="6" pattern="[0-9]{6}" enterkeyhint="next" required></label>
+            <label class="entry-field" for="joinNickname"><span>ชื่อเล่น</span><input id="joinNickname" maxlength="24" enterkeyhint="go" required></label>
+            <div class="entry-error" id="accessError" role="alert"></div>
+            <button class="btn" id="accessBtn" type="submit"><svg class="ic" aria-hidden="true"><use href="#i-enter"></use></svg><span>เข้าห้อง</span></button>
+          </form>
+        </div>
+      </div>
+
+      <div class="entry-view" data-panel="host" inert>
+        <div class="entry-form-wrap">
+          <div class="back-row">
+            <button class="back-btn" type="button" data-back aria-label="ย้อนกลับ">
+              <svg class="ic" aria-hidden="true"><use href="#i-arrow-left"></use></svg>
+            </button>
+          </div>
+          <p class="entry-desc">อุปกรณ์นี้จะเป็น "จอใหญ่" ทุกคนจะเพิ่มเพลงมาขึ้นที่นี่</p>
+          <form class="entry-form" id="hostCreateForm" autocomplete="off">
+            <label class="entry-field" for="hostRoom"><span>ชื่อห้อง (ภาษาอังกฤษและตัวเลขเท่านั้น)</span><input id="hostRoom" maxlength="40" pattern="[A-Za-z0-9]{1,40}" autocapitalize="off" autocorrect="off" enterkeyhint="next" required></label>
+            <label class="entry-field" for="hostPw"><span>รหัสห้อง (ถ้าเป็นห้องใหม่ ตั้งเองได้เลย)</span><input id="hostPw" type="password" enterkeyhint="go" required></label>
+            <div class="entry-error" id="hostError" role="alert"></div>
+            <div class="takeover-prompt hidden" id="hostTakeover">
+              <p class="takeover-prompt-msg">ห้องนี้มีจอใหญ่อยู่แล้ว จะให้เครื่องนี้ยึดจอแทนไหม?</p>
+              <button class="btn danger" id="hostTakeBtn" type="button"><svg class="ic" aria-hidden="true"><use href="#i-monitor"></use></svg><span>ยึดจอใหญ่ของห้องนี้แทน</span></button>
+            </div>
+            <button class="btn" id="hostCreateBtn" type="submit"><svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg><span>สร้างห้อง</span></button>
+            <div class="muted gate-link"><span>ลิงก์สำหรับผู้ฟัง:</span> <span id="hostJoinUrl">…</span></div>
+          </form>
+        </div>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -176,6 +219,7 @@
 <button class="corner right hidden" id="hostBtn"><svg class="ic"><use href="#i-monitor"></use></svg> จอใหญ่</button>
 
 <script src="/i18n.js"></script>
+<script src="/loading.js"></script>
 <script src="/song-limit.js"></script>
   <script src="/guest.js"></script>
 </body>
