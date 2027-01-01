@@ -24,10 +24,11 @@
     if (dialog.open) dialog.close();
   }
 
-  window.confirmRoomAction = (message) => {
+  window.confirmRoomAction = (message, action = "ตกลง") => {
     if (confirmation) return Promise.resolve(false);
     const dialog = document.createElement("dialog");
     const t = window.t;
+    const isDangerousAction = action !== "ตกลง";
     if (typeof dialog.showModal !== "function") return Promise.resolve(window.confirm(t(message)));
 
     dialog.className = "confirm-dialog dialog-motion";
@@ -40,8 +41,8 @@
         <span id="roomConfirmationMessage"></span>
       </h2>
       <form class="dialog-actions" method="dialog">
-        <button class="btn ghost" type="submit" value="cancel" autofocus>${t("ยกเลิก")}</button>
-        <button class="btn" type="submit" value="confirm">${t("ตกลง")}</button>
+        <button class="btn ghost" type="submit" value="cancel" autofocus><span>${t("ยกเลิก")}</span></button>
+        <button class="btn${isDangerousAction ? " danger" : ""}" type="submit" value="confirm"><span>${t(action)}</span></button>
       </form>`;
     dialog.querySelector("#roomConfirmationMessage").textContent = t(message);
 
@@ -49,9 +50,21 @@
       dialog.querySelector("form").onsubmit = (event) => {
         event.preventDefault();
         if (dialog.inert) return;
+        const confirmed = event.submitter?.value === "confirm";
+        if (confirmed && event.submitter) {
+          event.submitter.setAttribute("aria-busy", "true");
+          event.submitter.classList.add("is-loading");
+          event.submitter.insertAdjacentHTML(
+            "afterbegin",
+            '<svg class="ic wm-spinner" viewBox="0 0 24 24" aria-hidden="true">' +
+              '<circle cx="12" cy="12" r="9" opacity="0.25"/>' +
+              '<path d="M21 12a9 9 0 0 0-9-9"/>' +
+              "</svg>"
+          );
+        }
         closeDialog(dialog);
         // Let the action run while the dialog animates out.
-        resolve(event.submitter?.value === "confirm");
+        resolve(confirmed);
       };
       dialog.addEventListener("close", () => {
         dialog.remove();
@@ -98,8 +111,8 @@
           <p class="muted" id="songLimitHint">${t("0 = ไม่จำกัดต่อคน ไม่นับเพลงที่กำลังเล่น")}</p>
           <div class="form-error" role="alert"></div>
           <div class="dialog-actions">
-            <button class="btn ghost" type="button">${t("ยกเลิก")}</button>
-            <button class="btn" type="submit">${t("บันทึก")}</button>
+            <button class="btn ghost" type="button"><span>${t("ยกเลิก")}</span></button>
+            <button class="btn" type="submit"><span>${t("บันทึก")}</span></button>
           </div>
       </form>`;
       const input = editor.querySelector("input");
@@ -126,9 +139,14 @@
         }
         error.textContent = "";
         saving = true;
+        const saveBtn = editor.querySelector('button[type="submit"]');
         const closing = closeDialog(editor);
         try {
-          const [saved] = await Promise.all([saveLimit(limit), closing]);
+          const [saved] = await window.withButtonLoading(saveBtn, () =>
+            Promise.all([saveLimit(limit), closing]),
+            { onTimeout: (err) => notify?.(err.message, "err") }
+          ) || [];
+          if (!saved) return;
           if (dialog !== editor) return;
           lastSaved = saved;
           const message = saved.songLimit === 0
