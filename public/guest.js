@@ -149,15 +149,18 @@
       $("#q").value = "";
       $("#results").innerHTML = "";
     } catch (e) {
+      const ageRestricted = e.code === "age_restricted";
       const notMusic = e.code === "not_music";
       const unplayable = e.code === "unplayable";
-      if (notMusic || unplayable) resultRow?.remove();
+      if (ageRestricted || notMusic || unplayable) resultRow?.remove();
       toast(
-        notMusic
-          ? "วิดีโอนี้ไม่ใช่วิดีโอเพลง"
-          : unplayable
-            ? "ไม่สามารถเล่นวีดีโอได้"
-            : e.message,
+        ageRestricted
+          ? "วิดีโอนี้จำกัดอายุ"
+          : notMusic
+            ? "วิดีโอนี้ไม่ใช่วิดีโอเพลง"
+            : unplayable
+              ? "ไม่สามารถเล่นวีดีโอได้"
+              : e.message,
         "err"
       );
     }

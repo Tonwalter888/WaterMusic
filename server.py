@@ -2130,6 +2130,25 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         return self._json(status, {"error": error})
 
+    def _redirect_loopback_to_localhost(self) -> bool:
+        if _public_url.scheme != "http" or _public_url.hostname != "localhost":
+            return False
+        port = self.server.server_port
+        if self.headers.get_all("Host", []) != [f"127.0.0.1:{port}"]:
+            return False
+        parsed = urllib.parse.urlsplit(self.path)
+        target_path = parsed.path if parsed.path.startswith("/") and not parsed.path.startswith("//") else "/"
+        target = f"http://localhost:{port}{target_path}" + (f"?{parsed.query}" if parsed.query else "")
+        if CONTROL_OR_BIDI_RE.search(target):
+            return False
+        self.send_response(302)
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self._apply_security_headers(csp=API_CSP)
+        self.end_headers()
+        return True
+
     def _same_origin_post(self) -> bool:
         fetch_sites = self.headers.get_all("Sec-Fetch-Site", [])
         if len(fetch_sites) > 1 or (fetch_sites and fetch_sites[0] not in ("same-origin", "none")):
@@ -2359,6 +2378,9 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     _sse_release(room["key"], session_key)
 
+            if path in ("/", "/index.html") or path.startswith("/r/") or path.startswith("/host/"):
+                if self._redirect_loopback_to_localhost():
+                    return
             if path.startswith("/r/"):
                 return self._static("guest.html")
             if path.startswith("/host/"):
@@ -2443,8 +2465,14 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self._json(400, {"error": "ไม่มีเพลงให้เพิ่ม"})
                 # Fast cache rejections before any network call.
+                cached_age = _cached_age_ratings([vid]).get(vid)
                 cached_music = _cached_music_flags([vid]).get(vid)
                 cached_play = _cached_playable(vid)
+                if cached_age is True:
+                    return self._json(422, {
+                        "error": "วิดีโอนี้จำกัดอายุ",
+                        "code": "age_restricted",
+                    })
                 if cached_music is False:
                     return self._json(422, {
                         "error": "วิดีโอนี้ไม่ใช่วิดีโอเพลง",
@@ -2455,12 +2483,35 @@ class Handler(BaseHTTPRequestHandler):
                         "error": "ไม่สามารถเล่นวีดีโอได้",
                         "code": "unplayable",
                     })
-                # Run oEmbed in parallel with music check when not yet cached.
+                # Run oEmbed in parallel with age/music check when not yet cached.
                 oembed_future = None
                 if cached_play is None:
                     oembed_future = OEMBED_POOL.submit(_oembed_embeddable, vid, timeout=2.5)
+                if cached_age is None:
+                    if video_age_ratings([vid], watch_wait=2.5).get(vid) is True:
+                        if oembed_future is not None:
+                            oembed_future.cancel()
+                        return self._json(422, {
+                            "error": "วิดีโอนี้จำกัดอายุ",
+                            "code": "age_restricted",
+                        })
+                    cached_music = _cached_music_flags([vid]).get(vid)
+                    if cached_music is False:
+                        if oembed_future is not None:
+                            oembed_future.cancel()
+                        return self._json(422, {
+                            "error": "วิดีโอนี้ไม่ใช่วิดีโอเพลง",
+                            "code": "not_music",
+                        })
                 if cached_music is None:
                     is_music = video_music_flags([vid], watch_wait=2.5).get(vid)
+                    if _cached_age_ratings([vid]).get(vid) is True:
+                        if oembed_future is not None:
+                            oembed_future.cancel()
+                        return self._json(422, {
+                            "error": "วิดีโอนี้จำกัดอายุ",
+                            "code": "age_restricted",
+                        })
                     if is_music is False:
                         if oembed_future is not None:
                             oembed_future.cancel()
@@ -3356,7 +3407,7 @@ def main():
         threading.Thread(target=_warm_youtube, daemon=True).start()
         for _ in range(4):
             threading.Thread(target=metadata_worker, daemon=True).start()
-        print(f"[waterweb] listening on http://{HOST}:{PORT}  (public: {PUBLIC_URL})")
+        print(f"[waterweb] open {PUBLIC_URL}  (listening on {HOST}:{PORT})")
         try:
             server.serve_forever()
         except KeyboardInterrupt:

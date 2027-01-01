@@ -197,15 +197,13 @@ img { border-radius: 12px; }
   width: 1.4em; height: 1.4em; flex: none;
   fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round;
 }
-/* success: พื้น/ขอบเขียวทึบ + ติ๊กถูก */
-.toast.ok { background: #14532d; border-color: #4ade80; color: #f0fff6; }
-.toast.ok .tic { stroke: #86efac; }
-/* fail: พื้น/ขอบแดงทึบ + กากบาท */
-.toast.err { background: #7f1d1d; border-color: #f87171; color: #ffe9e9; }
-.toast.err .tic { stroke: #fecaca; }
-/* info: พื้นน้ำเงินทึบ + ตัว i ในวงกลม */
-.toast.info { background: #123a72; border-color: var(--accent-2); color: #f2f8ff; }
-.toast.info .tic { stroke: #a5e3ff; }
+/* Keep the snackbar surface neutral; use color only for the status icon. */
+.toast.ok { background: var(--panel-2); border-color: var(--line); color: var(--text); }
+.toast.ok .tic { stroke: #4ade80; }
+.toast.err { background: var(--panel-2); border-color: var(--line); color: var(--text); }
+.toast.err .tic { stroke: #f87171; }
+.toast.info { background: var(--panel-2); border-color: var(--line); color: var(--text); }
+.toast.info .tic { stroke: var(--accent-2); }
 
 /* ---------- landing ---------- */
 #landing {
@@ -594,9 +592,11 @@ h2.sec {
 }
 .guide summary {
   cursor: pointer; padding: 14px 0; font-weight: 600; list-style: none;
-  display: flex; justify-content: space-between;
+  display: flex; align-items: center; gap: 6px;
 }
-.guide summary::after { content: 'แสดง'; color: var(--muted); font-size: 13px; font-weight: 400; }
+.guide summary::after { content: 'แสดง'; color: var(--muted); font-size: 13px; font-weight: 400; margin-left: auto; order: 1; }
+.guide summary .chev { order: 2; color: var(--muted); width: 15px; height: 15px; transition: transform 0.18s ease; }
+.guide[open] summary .chev { transform: rotate(180deg); }
 .guide[open] summary::after { content: 'ซ่อน'; }
 .guide summary::-webkit-details-marker { display: none; }
 @supports selector(details::details-content) and (transition-behavior: allow-discrete) {
@@ -636,6 +636,7 @@ h2.sec {
   font-size: 13px; color: var(--accent); margin-bottom: 9px;
   display: flex; justify-content: space-between;
 }
+.adminbar .t > span { font-weight: 700; }
 .adminbar .t button {
   background: var(--panel); color: var(--muted); font-size: 12px;
   display: inline-flex; align-items: center; gap: 5px;
@@ -1051,7 +1052,7 @@ h2.sec { font-size: clamp(11px, 0.55vw + 8px, 15px); }
 @media (prefers-reduced-motion: reduce) {
   .entry-view, .role-card, .back-btn,
   .btn, .corner, .langbtn, .langmenu button,
-  .tools button, .adminbar .t button { transition: none; }
+  .tools button, .adminbar .t button, .guide summary .chev { transition: none; }
   .entry-view { transform: none; }
 }
 
