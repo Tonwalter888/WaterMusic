@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import signal
+import sys
 import socket
 import ssl
 import tempfile
@@ -67,6 +68,22 @@ UA = (
 )
 
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+LYRICS_CACHE = {}
+LYRICS_CANDIDATES_CACHE = {}
+LYRICS_CACHE_LOCK = threading.Lock()
+LYRICS_CANDIDATES_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="lyrics-options")
+LYRICS_CACHE_TTL = 6 * 60 * 60
+LYRICS_CANDIDATES_CACHE_TTL = 30 * 60
+LYRICS_MISS_CACHE_TTL = 2 * 60
+LYRICS_UA = "WaterMusic/1.0 (https://github.com/Tonwalter888/WaterMusic)"
+
+import lyrics_service as _lyrics_service
+_lyrics_service.configure(sys.modules[__name__])
+for _lyrics_name in dir(_lyrics_service):
+    if _lyrics_name.startswith("_lyrics") or _lyrics_name in ("find_lyrics", "find_lyrics_candidates", "LYRICS_PROVIDERS"):
+        globals()[_lyrics_name] = getattr(_lyrics_service, _lyrics_name)
+del _lyrics_name
+
 # อักขระที่ทำให้ลิงก์/QR พัง เวลาใส่ใน URL
 ROOM_NAME_RE = re.compile(r"^[A-Za-z0-9]{1,40}$")
 CONTROL_OR_BIDI_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
@@ -184,7 +201,10 @@ def _load_cipher(suffix: str, create: bool = True) -> Fernet:
                 pass
         _sync_directory(state_dir)
         key = key_file.read_bytes()
-    if os.name == "posix" and key_file.stat().st_mode & 0o077:
+    # Windows uses ACLs for file access and Python's st_mode does not expose
+    # Unix group/other permission bits there. Keep the strict mode-bit check
+    # on POSIX, and let the Windows filesystem ACL enforce access on Windows.
+    if os.name != "nt" and key_file.stat().st_mode & 0o077:
         raise PermissionError(f"WaterMusic key permissions must be private: {key_file}")
     return Fernet(key)
 
@@ -2321,6 +2341,46 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/wm/room":
                 return self._room_state(get_or_die(query.get("room", "")), query.get("hostSession"))
+
+            if path == "/wm/lyrics":
+                room = get_room(query.get("room", ""))
+                if not room:
+                    return self._json(404, {"error": "ไม่พบห้อง"})
+                if room["closed"]:
+                    return self._json(410, {"error": "ห้องปิดแล้ว", "reason": room["closed"]})
+                if not self._is_host(room, query.get("hostSession", "")):
+                    return self._json(401, {"error": "ไม่ใช่จอใหญ่ของห้องนี้"})
+                with room["cond"]:
+                    current = dict(room["now"] or {})
+                if not current.get("videoId"):
+                    return self._json(200, {"lines": [], "source": "", "synced": False,
+                                            "lookup": {"reason": "missing_video", "queries": []}})
+                if query.get("sources") == "1":
+                    candidates = find_lyrics_candidates(current, full=True)
+                    cache_key = _lyrics_candidates_cache_key(current, full=True)
+                    with LYRICS_CACHE_LOCK:
+                        state = LYRICS_CANDIDATES_CACHE.get(cache_key)
+                    complete = bool(state and len(state) > 2 and state[2])
+                    pending = state[5] if state and len(state) > 5 else 0
+                    return self._json(200, {"candidates": candidates,
+                                            "lookup": {"complete": complete, "pending": pending}})
+                result = find_lyrics(current)
+                if result:
+                    return self._json(200, result)
+                cache_key = _lyrics_cache_key(current)
+                with LYRICS_CACHE_LOCK:
+                    state = LYRICS_CANDIDATES_CACHE.get(cache_key)
+                failed = state[3] if state and len(state) > 3 else 0
+                total = state[4] if state and len(state) > 4 else len(LYRICS_PROVIDERS)
+                complete = bool(state and len(state) > 2 and state[2])
+                reason = "all_sources_failed" if total and failed >= total else (
+                    "sources_timed_out" if state and not complete else
+                    "some_sources_failed" if failed else "no_synced_match")
+                title, artist = _lyrics_metadata(current)
+                return self._json(200, {"lines": [], "source": "", "synced": False,
+                                        "lookup": {"reason": reason, "title": title, "artist": artist,
+                                                   "queries": _lyrics_query_variants(current)[:3],
+                                                   "pending": state[5] if state and len(state) > 5 else 0}})
 
             if path == "/wm/admin/check":
                 room = get_room(query.get("room", ""))

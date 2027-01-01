@@ -33,7 +33,10 @@
   let claimPending = false;
   let hostSessionEstablished = false; // เคยยืนยันตัวเป็น host สำเร็จในรอบนี้ — ใช้จำแนก "โดนแย่ง" จาก "token โทรม"
   let volume = parseInt(store.get("wm.vol") || "100", 10) || 100;
-  let lastNowId = null, lastCmdSeq = null, lastQueueKey = "";
+  let lyricsEnabled = store.get("wm.lyrics") !== "0";
+  let lyricsTrackId = null, lyricsRequestForId = null, lyricsData = null;
+  let lyricsRetryTimer = null, lyricsRetryCount = 0, lyricsPending = false;
+  let lastNowId = null, lastCmdSeq = null;
 
   const joinUrl = () => location.origin + "/r/" + encodeURIComponent(ROOM);
   // ชื่อห้อง case-sensitive: เก็บตามที่พิมพ์ (ตัดเฉพาะยาวเกิน 40)
@@ -578,6 +581,7 @@
     }
 
     const now = S.now;
+    updateLyricsTrack(now);
     $("#idle").classList.toggle("hidden", !!now);
     $("#nowTitle").innerHTML = now ? esc(now.title) : window.t("ยังไม่มีเพลง");
     document.title = "WaterMusic";
@@ -633,6 +637,129 @@
     banner._t = setTimeout(dismissBanner, 5200);
   }
 
+  function updateLyricsToggle() {
+    const button = $("#lyricsToggle");
+    if (!button) return;
+    button.setAttribute("aria-pressed", String(lyricsEnabled));
+    button.title = window.t(lyricsEnabled ? "ปิดเนื้อเพลง" : "เปิดเนื้อเพลง");
+    button.classList.toggle("on", lyricsEnabled);
+  }
+
+  function updateLyricsTrack(track) {
+    const id = track?.id || null;
+    if (id === lyricsTrackId) return;
+    clearTimeout(lyricsRetryTimer);
+    lyricsRetryTimer = null;
+    lyricsRetryCount = 0;
+    lyricsPending = false;
+    lyricsTrackId = id;
+    lyricsRequestForId = null;
+    lyricsData = null;
+    renderLyricsAt(0);
+    if (id && lyricsEnabled) requestLyrics(track);
+  }
+
+  async function requestLyrics(track) {
+    if (!track?.id || !lyricsEnabled || lyricsRequestForId === track.id) return;
+    const id = track.id;
+    lyricsRequestForId = id;
+    renderLyricsAt(0);
+    try {
+      const query = new URLSearchParams({ room: ROOM, hostSession });
+      const response = await fetch("/wm/lyrics?" + query);
+      if (!response.ok) throw new Error("lyrics lookup failed");
+      const data = await response.json();
+      if (lyricsTrackId !== id) return;
+      lyricsData = Array.isArray(data.lines) && data.lines.length ? data : null;
+      const pending = !lyricsData && data.lookup?.reason === "sources_timed_out" && Number(data.lookup?.pending) > 0;
+      lyricsPending = pending && lyricsRetryCount < 8;
+      if (lyricsPending && !lyricsRetryTimer) {
+        lyricsRetryCount += 1;
+        lyricsRetryTimer = setTimeout(() => {
+          lyricsRetryTimer = null;
+          if (lyricsTrackId === id && lyricsEnabled) requestLyrics(track);
+        }, 1600);
+      }
+    } catch (_) {
+      if (lyricsTrackId === id) {
+        lyricsData = null;
+        lyricsPending = false;
+      }
+    } finally {
+      if (lyricsRequestForId === id) lyricsRequestForId = null;
+      if (lyricsTrackId === id) renderLyricsAt(currentPosition());
+    }
+  }
+
+  function renderLyricsAt(position) {
+    const overlay = $("#lyricsOverlay");
+    if (!overlay) return;
+    const active = lyricsEnabled && !!S?.now;
+    overlay.classList.toggle("hidden", !active);
+    const line = $("#lyricsLine");
+    const credit = $("#lyricsCredit");
+    const submitter = $("#lyricsSubmitterCredit");
+    if (!active) {
+      line.textContent = "";
+      credit.classList.add("hidden");
+      submitter.classList.add("hidden");
+      return;
+    }
+    if (!lyricsData) {
+      line.textContent = window.t(lyricsRequestForId || lyricsPending ? "กำลังหาเนื้อเพลง…" : "ไม่พบเนื้อเพลงที่ซิงก์กับคลิปนี้");
+      credit.classList.add("hidden");
+      submitter.classList.add("hidden");
+      return;
+    }
+    const lines = lyricsData.lines;
+    const timed = lines.some((item) => item.time != null && Number.isFinite(Number(item.time)));
+    let index = timed ? -1 : 0;
+    if (timed) {
+      for (let i = 0; i < lines.length; i++) {
+        if (Number(lines[i].time) <= position) index = i;
+        else break;
+      }
+    }
+    line.textContent = index >= 0 ? lines[index].text : "";
+    const url = /^https:\/\//i.test(lyricsData.sourceUrl || "") ? lyricsData.sourceUrl : "";
+    credit.classList.toggle("hidden", !url);
+    if (url) {
+      credit.href = url;
+      credit.textContent = lyricsData.source === "Unison"
+        ? "Lyrics from Unison" : window.t("เนื้อเพลงจาก") + " " + (lyricsData.source || "Lyrics");
+    }
+    submitter.replaceChildren();
+    submitter.classList.toggle("hidden", !lyricsData.submitter);
+    if (lyricsData.submitter) {
+      submitter.append(document.createTextNode(" · "));
+      const submitterUrl = /^https:\/\//i.test(lyricsData.submitterUrl || "") ? lyricsData.submitterUrl : "";
+      if (submitterUrl) {
+        const link = document.createElement("a");
+        link.href = submitterUrl;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = lyricsData.submitter;
+        submitter.append(link);
+      } else {
+        submitter.append(document.createTextNode(lyricsData.submitter));
+      }
+    }
+  }
+
+  $("#lyricsToggle").addEventListener("click", () => {
+    lyricsEnabled = !lyricsEnabled;
+    store.set("wm.lyrics", lyricsEnabled ? "1" : "0");
+    if (!lyricsEnabled) {
+      clearTimeout(lyricsRetryTimer);
+      lyricsRetryTimer = null;
+      lyricsPending = false;
+    }
+    updateLyricsToggle();
+    if (lyricsEnabled && S?.now && !lyricsData) requestLyrics(S.now);
+    renderLyricsAt(currentPosition());
+  });
+  updateLyricsToggle();
+
   function dismissBanner() {
     clearTimeout(banner._t);
     $("#banner").classList.add("dismiss");
@@ -643,6 +770,7 @@
       $("#prog").style.width = "0";
       $("#pos").textContent = "0:00";
       $("#dur").textContent = "0:00";
+      renderLyricsAt(0);
       return;
     }
     const pb = S.playback;
@@ -665,6 +793,7 @@
     $("#prog").style.width = dur ? Math.min(100, (pos / dur) * 100) + "%" : "0";
     $("#pos").textContent = fmt(pos);
     $("#dur").textContent = fmt(dur);
+    renderLyricsAt(pos);
   }
   setInterval(tick, 1000);
 

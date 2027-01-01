@@ -115,10 +115,18 @@
         <div class="t" id="bT"></div>
         <div class="b" id="bB"></div>
       </div>
+      <div class="lyrics-overlay hidden" id="lyricsOverlay" aria-live="polite" aria-atomic="true">
+        <div class="lyrics-line" id="lyricsLine"></div>
+        <div class="lyrics-attribution">
+          <a class="lyrics-credit hidden" id="lyricsCredit" target="_blank" rel="noopener noreferrer"></a>
+          <span class="lyrics-submitter hidden" id="lyricsSubmitterCredit"></span>
+        </div>
+      </div>
     </div>
 
     <div class="controls">
       <div class="nowtitle" id="nowTitle">ยังไม่มีเพลง</div>
+      <button class="btn small ghost" id="lyricsToggle" type="button" aria-pressed="true" title="ปิดเนื้อเพลง">เนื้อเพลง</button>
       <button class="btn small ghost" id="cPlay"><svg class="ic solid"><use href="#i-pause"></use></svg><span id="cPlayLabel">หยุด</span></button>
       <button class="btn small ghost" id="cSkip"><svg class="ic solid"><use href="#i-skip"></use></svg>ข้าม</button>
       <button class="btn small ghost" id="cRestart"><svg class="ic"><use href="#i-restart"></use></svg>เริ่มใหม่</button>

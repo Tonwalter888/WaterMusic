@@ -1065,6 +1065,31 @@ h2.sec { font-size: clamp(11px, 0.55vw + 8px, 15px); }
 html[lang="en"] .guide summary::after { content: 'Show'; }
 html[lang="en"] .guide[open] summary::after { content: 'Hide'; }
 
+/* Karaoke lyrics on the host video. */
+.lyrics-overlay {
+  position: absolute; z-index: 5; left: 3%; right: 3%; bottom: 5%;
+  display: grid; justify-items: center; gap: 8px; text-align: center;
+  pointer-events: none;
+}
+.lyrics-line {
+  max-width: 100%; padding: 8px 18px; border-radius: 12px;
+  color: #fff; background: rgba(0, 0, 0, .72);
+  font-size: clamp(18px, 4.2vmin, 48px); font-weight: 800;
+  line-height: 1.35; text-wrap: balance; overflow-wrap: anywhere;
+  text-shadow: 0 2px 8px #000, 0 0 2px #000;
+}
+.lyrics-credit {
+  padding: 3px 8px; border-radius: 7px; color: rgba(255,255,255,.82);
+  background: rgba(0,0,0,.58); font-size: clamp(10px, 1.4vmin, 13px);
+  text-decoration: none; pointer-events: auto;
+}
+.lyrics-credit:hover { color: #fff; text-decoration: underline; }
+.lyrics-attribution { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 5px; }
+.lyrics-submitter { color: rgba(255,255,255,.82); background: rgba(0,0,0,.58); border-radius: 7px; padding: 3px 8px; font-size: clamp(10px, 1.4vmin, 13px); }
+.lyrics-submitter a { color: inherit; text-decoration: none; pointer-events: auto; }
+.lyrics-submitter a:hover { color: #fff; text-decoration: underline; }
+#lyricsToggle[aria-pressed="true"] { border-color: var(--accent-2); color: var(--accent-2); }
+
 
 /* ตัวเลือกผู้ฟัง ข้างชื่อห้อง */
 #roomActions { flex: none; }
